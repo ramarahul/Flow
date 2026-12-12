@@ -37,9 +37,11 @@ for repository enablement and permissions.
 The browser test `keeps navigation and pages visible when the popup resizes to its
 content` repeatedly resizes the viewport to the rendered content, approximating
 Chrome's automatic popup sizing. It must converge for Timer, Tasks, Statistics,
-and Settings. All four menu destinations must remain fully visible and receive
-pointer events. Also load the built extension and open its native toolbar popup;
-fixed-size tab screenshots alone do not cover this behavior.
+and Settings. All four menu icons must fit on one line in the header and receive
+pointer events. The wordmark and hamburger toggle must stay in the same
+positions across pages, and opening the menu must preserve the popup dimensions.
+Also load the built extension and open its native toolbar popup. Fixed-size tab
+screenshots alone do not cover this behavior.
 
 ## Manual release checklist
 
@@ -66,9 +68,11 @@ replace testing real website access, overlay rendering, or native notifications.
    new visits, already-open tabs, subdomains, and restored tabs. Unlisted websites
    should remain usable. Verify the overlay blocks mouse/keyboard interaction,
    cannot be dismissed with Escape, and disappears at the target. Test permission
-   denial and revocation. Check overlay failures fall back to the blocking page
-   only for a still-blocked tab with site access; closed, changed, discarded, and
-   expired tabs must be left alone. End focus from the blocking screen and check partial time.
+   denial and revocation. Check that an overlay failure leaves the open page and
+   unsaved input intact and reports an error for a still-blocked tab. Closed,
+   changed, discarded, and expired tabs must be left alone. With Auto cycle on,
+   end the session from one blocked tab. Check that partial time is saved once, Auto cycle turns off, and
+   other blocked tabs become usable without ending the session again.
 4. **Controls:** verify no pause, extension, break, or finish controls during the
    countdown. Blocklist changes, import, and reset must stay locked during active
    sessions. Breaks expose only End break and return home when ended or expired.

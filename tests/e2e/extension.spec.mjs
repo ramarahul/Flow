@@ -46,14 +46,79 @@ const command = (page, action) =>
   }, action);
 
 async function navigate(page, name) {
-  await page.getByText("Menu", { exact: true }).click();
-  await page.getByRole("button", { name, exact: true }).click();
+  const menu = page.locator(".app-menu");
+  if ((await menu.getAttribute("open")) === null) await menu.locator("summary").click();
+  await menu.getByRole("button", { name, exact: true }).click();
 }
+
+test("starts and disables auto cycle from Timing settings", async ({ extension }) => {
+  const { page, worker } = extension;
+  await navigate(page, "Settings");
+  const autoCycle = page.getByRole("checkbox", { name: "Auto cycle" });
+  await expect(autoCycle).not.toBeChecked();
+  await autoCycle.check();
+  await expect.poll(async () => (await stored(worker)).timer.mode).toBe("focus");
+  await expect(autoCycle).toBeChecked();
+  await page.reload();
+  await navigate(page, "Settings");
+  await expect(autoCycle).toBeChecked();
+  await autoCycle.uncheck();
+  await expect.poll(async () => (await stored(worker)).settings.autoCycle).toBe(false);
+  expect((await stored(worker)).timer.mode).toBe("focus");
+});
+
+test("starts with a break from the timer circle and can begin focus early", async ({
+  extension,
+}) => {
+  const { page, worker } = extension;
+  await navigate(page, "Settings");
+  await page.getByRole("checkbox", { name: "Start with a break" }).check();
+  await expect
+    .poll(async () => (await stored(worker)).settings.startWithBreak)
+    .toBe(true);
+  await navigate(page, "Timer");
+  await page
+    .getByRole("button", {
+      name: "Start with a 5 minute break, then 10 minutes of focus",
+    })
+    .click();
+  await expect(page.getByRole("timer", { name: "Break time remaining" })).toBeVisible();
+  await expect(page.getByText("Focus starts when this break ends.")).toBeVisible();
+  await page.getByRole("button", { name: "Start focus now" }).click();
+  await expect(page.getByRole("timer", { name: "Focus time remaining" })).toBeVisible();
+});
+
+test("returns to the running timer from any page using the Flow logo", async ({
+  extension,
+}) => {
+  const { page } = extension;
+  const home = page.getByRole("button", { name: "Flow home" });
+  const timer = page.getByRole("timer", { name: "Focus time remaining" });
+  await command(page, { type: "start", minutes: 25 });
+  await expect(timer).toBeVisible();
+
+  for (const destination of ["Tasks", "Statistics", "Settings"]) {
+    await navigate(page, destination);
+    await expect(timer).toHaveCount(0);
+    await home.click();
+    await expect(timer).toBeVisible();
+  }
+
+  await navigate(page, "Settings");
+  await home.focus();
+  await home.press("Enter");
+  await expect(timer).toBeVisible();
+});
 
 test("keeps navigation and pages visible when the popup resizes to its content", async ({
   extension,
 }, testInfo) => {
   const { page } = extension;
+  const wordmark = page.locator(".app-header .brand");
+  const menu = page.locator(".app-menu");
+  const trigger = menu.locator("summary");
+  const headerBounds = async () =>
+    Promise.all([wordmark.boundingBox(), trigger.boundingBox()]);
   const settlePopup = async () => {
     let settled = false;
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -72,12 +137,20 @@ test("keeps navigation and pages visible when the popup resizes to its content",
     ).toBe(true);
   };
   const checkMenu = async (name) => {
-    await page.getByText("Menu", { exact: true }).click();
+    await expect(wordmark).toBeVisible();
+    expect(await headerBounds()).toEqual(initialHeader);
+    const closedSize = page.viewportSize();
+    await page.locator('.app-menu summary[aria-label="Menu"]').click();
     await settlePopup();
+    expect(page.viewportSize()).toEqual(closedSize);
+    await expect(wordmark).toBeVisible();
+    expect(await headerBounds()).toEqual(initialHeader);
     await page
       .locator(".app-menu nav")
       .evaluate((element) =>
-        Promise.all(element.getAnimations().map((animation) => animation.finished)),
+        Promise.all(
+          element.getAnimations({ subtree: true }).map((animation) => animation.finished),
+        ),
       );
     for (const destination of ["Timer", "Tasks", "Statistics", "Settings"]) {
       const button = page.getByRole("button", { name: destination, exact: true });
@@ -96,8 +169,12 @@ test("keeps navigation and pages visible when the popup resizes to its content",
     });
     await page.keyboard.press("Escape");
   };
+  await settlePopup();
+  const initialHeader = await headerBounds();
   for (const name of ["Settings", "Tasks", "Statistics", "Timer"]) {
     await navigate(page, name);
+    await expect(menu).toHaveAttribute("open", "");
+    await page.keyboard.press("Escape");
     await settlePopup();
     const panel = page.locator(".subview");
     if (await panel.count())
@@ -113,7 +190,7 @@ test("keeps navigation and pages visible when the popup resizes to its content",
   await checkMenu("short-timer");
 });
 
-test("unveils the menu smoothly without resizing and reveals keyboard focus immediately", async ({
+test("unfolds spaced menu icons from the trigger and reveals keyboard focus immediately", async ({
   extension,
 }, testInfo) => {
   const { page } = extension;
@@ -121,49 +198,114 @@ test("unveils the menu smoothly without resizing and reveals keyboard focus imme
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   const menu = page.locator(".app-menu");
   const trigger = menu.locator("summary");
+  const lines = trigger.locator(".menu-glyph > span");
+  const expectCollapseGlyph = async () => {
+    await expect(lines.nth(0)).toHaveCSS("rotate", "45deg");
+    await expect(lines.nth(0)).toHaveCSS("translate", "0px -3px");
+    await expect(lines.nth(0)).toHaveCSS("scale", "0.64 1");
+    await expect(lines.nth(1)).toHaveCSS("scale", "0 1");
+    await expect(lines.nth(1)).toHaveCSS("opacity", "0");
+    await expect(lines.nth(2)).toHaveCSS("rotate", "-45deg");
+    await expect(lines.nth(2)).toHaveCSS("translate", "0px 3px");
+    await expect(lines.nth(2)).toHaveCSS("scale", "0.64 1");
+  };
   for (const theme of ["light", "dark"]) {
     await command(page, { type: "settings", settings: { theme } });
     const before = await page.locator("main").boundingBox();
     await trigger.focus();
     await trigger.press(theme === "light" ? "Enter" : "Space");
-    await expect(nav).toHaveCSS("animation-name", "menu-unveil");
     const current = nav.locator('[aria-current="page"]');
-    await expect(current).toHaveText("Timer");
-    const stages = await nav.evaluate((element) => {
-      const animation = element.getAnimations()[0];
-      animation.pause();
-      animation.currentTime = 0;
-      const start = getComputedStyle(element).clipPath;
-      animation.currentTime = 110;
-      const middle = getComputedStyle(element).clipPath;
-      animation.finish();
-      return { start, middle };
-    });
-    expect(stages.middle).not.toBe(stages.start);
-    expect(await page.locator("main").boundingBox()).toEqual(before);
-    await page
-      .locator("main")
-      .screenshot({ path: testInfo.outputPath(`menu-${theme}.png`) });
+    await expect(current).toHaveAccessibleName("Timer");
+    expect(
+      await current.evaluate(
+        (button) => getComputedStyle(button, "::after").borderBottomWidth,
+      ),
+    ).toBe("2px");
+    const buttons = nav.getByRole("button");
+    await expect(buttons).toHaveCount(4);
+    await expect(current).toHaveCSS("animation-name", "menu-unfold");
+    const motion = await buttons.evaluateAll((elements) =>
+      elements.map((button) => {
+        const animation = button
+          .getAnimations()
+          .find((entry) => entry.animationName === "menu-unfold");
+        const { delay, duration } = animation.effect.getTiming();
+        const [start, end] = animation.effect.getKeyframes();
+        return { delay, duration, start, end };
+      }),
+    );
+    for (const [index, { delay, duration, start, end }] of motion.entries()) {
+      expect(delay).toBeCloseTo((motion.length - index - 1) * 18);
+      expect(duration).toBeCloseTo(300);
+      expect(start.translate).not.toBe(end.translate);
+      expect(Number(start.scale)).toBeLessThan(Number(end.scale));
+    }
     await page.keyboard.press("Tab");
     await expect(current).toBeFocused();
     await expect(current).toHaveCSS("outline-style", "solid");
+    const bounds = await Promise.all(
+      (await buttons.all()).map((button) => button.boundingBox()),
+    );
+    const triggerBounds = await trigger.boundingBox();
+    const wordmark = page.locator(".brand");
+    await expect(wordmark).toBeVisible();
+    const wordmarkBounds = await wordmark.boundingBox();
+    expect(wordmarkBounds.x + wordmarkBounds.width).toBeLessThanOrEqual(bounds[0].x);
+    for (const [index, box] of bounds.entries()) {
+      expect(box.y + box.height / 2).toBeCloseTo(
+        triggerBounds.y + triggerBounds.height / 2,
+        0,
+      );
+      const next = bounds[index + 1] ?? triggerBounds;
+      expect(box.width).toBeGreaterThanOrEqual(32);
+      expect(next.x - (box.x + box.width)).toBeGreaterThanOrEqual(6);
+    }
+    expect(await page.locator("main").boundingBox()).toEqual(before);
+    await expectCollapseGlyph();
+    await page
+      .locator("main")
+      .screenshot({ path: testInfo.outputPath(`menu-${theme}.png`) });
     for (const name of ["Tasks", "Statistics", "Settings"]) {
       await page.keyboard.press("Tab");
       await expect(nav.getByRole("button", { name, exact: true })).toBeFocused();
     }
-    await expect(nav).toHaveCSS("animation-name", "none");
-    await expect(nav).toHaveCSS("clip-path", "none");
+    await expect(current).toHaveCSS("animation-name", "none");
     await page.keyboard.press("Escape");
     await expect(menu).not.toHaveAttribute("open");
     await expect(menu.locator("summary")).toBeFocused();
+    await expect(lines.nth(0)).toHaveCSS("translate", "0px -4px");
+    await expect(lines.nth(0)).toHaveCSS("rotate", "0deg");
+    await expect(lines.nth(1)).toHaveCSS("opacity", "1");
+    await expect(lines.nth(1)).toHaveCSS("scale", "1");
+    await expect(lines.nth(2)).toHaveCSS("translate", "0px 4px");
+    await expect(lines.nth(2)).toHaveCSS("rotate", "0deg");
   }
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.getByText("Menu", { exact: true }).click();
-  await expect(nav).toHaveCSS("animation-name", "none");
-  await expect(nav).toHaveCSS("opacity", "1");
-  await expect(nav).toHaveCSS("clip-path", "none");
-  await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await page.locator('.app-menu summary[aria-label="Menu"]').click();
+  await expect(lines.nth(0)).toHaveCSS("transition-duration", "0s");
+  await expectCollapseGlyph();
+  const tasks = nav.getByRole("button", { name: "Tasks", exact: true });
+  await expect(tasks).toHaveCSS("animation-name", "none");
+  await expect(tasks).toHaveCSS("opacity", "1");
+  await tasks.click();
   await expect(page.getByRole("heading", { name: "Your Tasks" })).toBeVisible();
+  await expect(menu).toHaveAttribute("open", "");
+  await expect(tasks).toHaveAttribute("aria-current", "page");
+  expect(
+    await tasks.evaluate(
+      (button) => getComputedStyle(button, "::after").borderBottomWidth,
+    ),
+  ).toBe("2px");
+  await expect(tasks).toBeFocused();
+  const statistics = nav.getByRole("button", { name: "Statistics", exact: true });
+  await page.keyboard.press("Tab");
+  await expect(statistics).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Your Focus" })).toBeVisible();
+  await expect(menu).toHaveAttribute("open", "");
+  await expect(statistics).toHaveAttribute("aria-current", "page");
+  await expect(statistics).toBeFocused();
+  await trigger.click();
   await expect(menu).not.toHaveAttribute("open");
 });
 
@@ -258,17 +400,17 @@ async function openTasks(page) {
   await page.getByRole("button", { name: "Manage tasks", exact: true }).click();
 }
 
-test("returns directly from Tasks to the timer through either entry point", async ({
+test("returns from Tasks through the shared Timer icon and preserves the session", async ({
   extension,
 }, testInfo) => {
   const { page, worker } = extension;
   await page.setViewportSize({ width: 300, height: 340 });
-  const back = page.getByRole("button", { name: "Back to timer", exact: true });
+  const timerIcon = page.getByRole("button", { name: "Timer", exact: true });
   const timer = page.getByRole("region", { name: "Session timer" });
   await openTasks(page);
-  await expect(back).toBeInViewport({ ratio: 1 });
-  await page.screenshot({ path: testInfo.outputPath("tasks-back-light.png") });
-  await back.click();
+  await expect(page.getByRole("button", { name: "Back to timer" })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("tasks-light.png") });
+  await navigate(page, "Timer");
   await expect(timer).toBeVisible();
 
   await command(page, { type: "settings", settings: { theme: "dark" } });
@@ -276,11 +418,12 @@ test("returns directly from Tasks to the timer through either entry point", asyn
   await expect.poll(async () => (await stored(worker)).timer.mode).toBe("focus");
   const session = (await stored(worker)).timer.session;
   await navigate(page, "Tasks");
-  await back.focus();
-  await page.screenshot({ path: testInfo.outputPath("tasks-back-dark.png") });
+  await timerIcon.focus();
+  await page.screenshot({ path: testInfo.outputPath("tasks-dark.png") });
   await page.keyboard.press("Enter");
   await expect(timer).toBeVisible();
-  await expect(page.locator(".app-menu summary")).toBeFocused();
+  await expect(timerIcon).toBeFocused();
+  await expect(timerIcon).toHaveAttribute("aria-current", "page");
   expect((await stored(worker)).timer.session).toEqual(session);
 });
 
@@ -293,12 +436,13 @@ test("returns directly from Statistics and Settings to the timer", async ({
     await command(page, { type: "settings", settings: { theme } });
     for (const name of ["Statistics", "Settings"]) {
       await navigate(page, name);
-      const back = page.getByRole("button", { name: "Back to timer", exact: true });
-      await expect(back).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole("button", { name: "Back to timer" })).toHaveCount(0);
+      const timerIcon = page.getByRole("button", { name: "Timer", exact: true });
+      await expect(timerIcon).toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: testInfo.outputPath(`${name}-${theme}.png`) });
-      await back.press("Enter");
+      await timerIcon.press("Enter");
       await expect(page.getByRole("region", { name: "Session timer" })).toBeVisible();
-      await expect(page.locator(".app-menu summary")).toBeFocused();
+      await expect(timerIcon).toBeFocused();
     }
   }
 });
@@ -385,7 +529,10 @@ async function task(page, name, target = 2) {
   await expect(
     page.getByRole("heading", { name: "Your Tasks", exact: true }),
   ).toBeVisible();
-  await expect(page.locator('.app-menu button[aria-current="page"]')).toHaveText("Tasks");
+  await expect(page.locator('.app-menu button[aria-current="page"]')).toHaveAttribute(
+    "aria-label",
+    "Tasks",
+  );
   await page.getByRole("button", { name: "Add task", exact: true }).click();
   await page.getByLabel("Task name", { exact: true }).fill(name);
   await page.getByLabel("Daily goal in minutes").fill(String(target));
@@ -447,7 +594,7 @@ test("keeps every page and setting compact, usable, and consistent in both theme
   await expect.poll(async () => (await stored(worker)).settings.break).toBe(3);
   for (const [label, key, value] of [
     ["Keep counting after target", "keepCounting", true],
-    ["Show duration on home", "showDuration", false],
+    ["Show duration controls on home", "showDuration", false],
     ["Show task on home", "showTask", false],
     ["Liquid surface effect", "liquidEffect", false],
     ["Notifications", "notifications", false],
@@ -785,13 +932,50 @@ test("starts from the time circle with keyboard and long durations", async ({
   await expect(start).toHaveCSS("border-radius", "50%");
   await expect(start.locator(".digits")).toHaveText("10:00");
   const before = await start.boundingBox();
+  const duration = page.getByRole("group", { name: "Focus duration" });
+  const minus = duration.getByRole("button", { name: "Decrease duration by 5 minutes" });
+  const plus = duration.getByRole("button", { name: "Increase duration by 5 minutes" });
+  const edit = duration.getByRole("button", { name: "Edit duration", exact: true });
+  await expect(duration).toBeInViewport({ ratio: 1 });
+  const [left, middle, right] = await Promise.all(
+    [minus, edit, plus].map((control) => control.boundingBox()),
+  );
+  expect(middle.y).toBeGreaterThan(before.y + before.height);
+  expect(left.y).toBe(right.y);
+  expect(left.width).toBe(right.width);
+  expect(middle.x - left.x - left.width).toBe(right.x - middle.x - middle.width);
+  expect(middle.x + middle.width / 2).toBeCloseTo(before.x + before.width / 2, 0);
+  await plus.click();
+  await expect(page.locator(".timer-ready .digits")).toHaveText("15:00");
+  await minus.press("Enter");
+  await expect(start).toBeVisible();
   await start.hover();
   await expect(start).toHaveCSS("transform", "none");
   expect(await start.boundingBox()).toEqual(before);
   await page
     .locator("main")
     .screenshot({ path: testInfo.outputPath("focus-circle-light.png") });
-  await page.getByLabel("Focus duration", { exact: true }).selectOption("180");
+  await page.setViewportSize({ width: 300, height: 340 });
+  await edit.press("Enter");
+  const exact = page.getByRole("spinbutton", { name: "Minutes", exact: true });
+  await expect(exact).toBeFocused();
+  await exact.press("ArrowUp");
+  await exact.press("PageUp");
+  await expect(exact).toHaveValue("21");
+  await page.screenshot({ path: testInfo.outputPath("focus-duration-editor.png") });
+  await exact.press("Escape");
+  await expect(edit).toBeFocused();
+  await expect(start).toBeVisible();
+  await edit.click();
+  await exact.fill("721");
+  await exact.press("Enter");
+  await expect(exact).toBeVisible();
+  await exact.fill("1");
+  await exact.press("Enter");
+  await expect(minus).toBeDisabled();
+  await edit.click();
+  await exact.fill("180");
+  await exact.press("Enter");
   const longStart = page.getByRole("button", { name: "Start 180 minute timer" });
   await expect(page.locator(".timer-ready .digits")).toHaveText("180:00");
   const digitsSize = await longStart.locator(".digits").boundingBox();
@@ -804,6 +988,7 @@ test("starts from the time circle with keyboard and long durations", async ({
   await longStart.focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("timer", { name: "Focus time remaining" })).toBeVisible();
+  await expect(duration).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => chrome.action.getBadgeText({}))).toBe("");
   expect(await page.evaluate(() => chrome.action.getTitle({}))).toBe(
     "Flow: Focus running",
@@ -839,7 +1024,7 @@ test("edits General details and goals while keeping the permanent identity and r
   await page.getByRole("button", { name: "Save task", exact: true }).click();
   await expect(page.getByRole("button", { name: /^Everyday focus/ })).toBeVisible();
   await page.getByRole("button", { name: /^Everyday focus/ }).click();
-  await page.getByRole("button", { name: "Start 10 minute timer" }).click();
+  await command(page, { type: "start", minutes: 10 });
   await worker.evaluate(async () => {
     const { flow } = await chrome.storage.local.get("flow");
     flow.timer.anchor = Date.now() - 5 * 60000;
@@ -887,7 +1072,7 @@ test("fills the circle bottom to top for daily goals without moving the timer", 
   await expect(page.getByRole("button", { name: "Start 10 minute timer" })).toBeVisible();
   const before = await page.locator(".timer-circle").boundingBox();
   await expect(page.locator(".timer-orbit")).toHaveCSS("--goal-fill-height", "0%");
-  await page.getByRole("button", { name: "Start 10 minute timer" }).click();
+  await command(page, { type: "start", minutes: 10 });
   await worker.evaluate(async () => {
     const { flow } = await chrome.storage.local.get("flow");
     flow.timer.anchor = Date.now() - 5 * 60000;
@@ -1066,14 +1251,14 @@ test("loads the real extension and persists a single-button home preference", as
   const menu = page.locator(".app-menu");
   await expect(menu).not.toHaveAttribute("open");
   await page.screenshot({ path: testInfo.outputPath("home-minimal.png") });
-  await page.getByText("Menu", { exact: true }).click();
+  await page.locator('.app-menu summary[aria-label="Menu"]').click();
   await expect(
     page.getByRole("button", { name: "Statistics", exact: true }),
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(menu).not.toHaveAttribute("open");
   await expect(page.locator(".app-menu summary")).toBeFocused();
-  await page.getByText("Menu", { exact: true }).click();
+  await page.locator('.app-menu summary[aria-label="Menu"]').click();
   await page.locator(".brand").click();
   await expect(menu).not.toHaveAttribute("open");
   await openTasks(page);
@@ -1084,8 +1269,8 @@ test("loads the real extension and persists a single-button home preference", as
   ).toBeVisible();
   await navigate(page, "Timer");
   await navigate(page, "Tasks");
-  await expect(menu).not.toHaveAttribute("open");
-  await expect(page.locator("header .brand")).toHaveCount(0);
+  await expect(menu).toHaveAttribute("open", "");
+  await expect(page.locator("header .brand")).toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
   await expect(
     page.getByRole("heading", { name: "Your Tasks", exact: true }),
@@ -1108,7 +1293,7 @@ test("loads the real extension and persists a single-button home preference", as
       return send(message);
     };
   });
-  const showDuration = page.getByLabel("Show duration on home");
+  const showDuration = page.getByLabel("Show duration controls on home");
   await expect(showDuration).toBeChecked();
   await showDuration.click();
   await expect(showDuration).not.toBeChecked();
@@ -1119,7 +1304,7 @@ test("loads the real extension and persists a single-button home preference", as
   await expect.poll(async () => (await stored(worker)).settings.focus).toBe(20);
   await navigate(page, "Timer");
   await expect(page.getByRole("button", { name: "Start 20 minute timer" })).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Focus duration" })).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Focus duration" })).toHaveCount(0);
   await page.close();
   const reopened = await context.newPage();
   await reopened.goto(`chrome-extension://${id}/index.html`);
@@ -1136,8 +1321,10 @@ test("task switches, goal completion, repeat, breaks and popup restoration share
   const { page, worker, context, id } = extension;
   await task(page, "Reading");
   await select(page, "Reading");
-  await page.getByRole("combobox", { name: "Focus duration" }).selectOption("custom");
-  await page.getByLabel("Custom focus minutes").fill("2");
+  await page.getByRole("button", { name: "Edit duration", exact: true }).click();
+  const exact = page.getByRole("spinbutton", { name: "Minutes", exact: true });
+  await exact.fill("2");
+  await exact.press("Enter");
   await page.getByRole("button", { name: "Start 2 minute timer" }).click();
   const session = (await stored(worker)).timer.session.id;
   await task(page, "Coding", 1);
@@ -1212,7 +1399,7 @@ test("task switches, goal completion, repeat, breaks and popup restoration share
   expect((await stored(worker)).history).toHaveLength(2);
   await navigate(reopened, "Statistics");
   await expect(reopened.getByRole("heading", { name: "Focus by task" })).toBeVisible();
-  await expect(reopened.getByText("Menu", { exact: true })).toBeVisible();
+  await expect(reopened.locator('.app-menu summary[aria-label="Menu"]')).toBeVisible();
 });
 
 test("edits recurring goals, archives and restores tasks, and keeps General available", async ({
@@ -1513,10 +1700,7 @@ test("keeps the same circle and position when focus starts, with no tracking bar
 test("keeps scrollable screens usable and explains task icons", async ({ extension }) => {
   const { page } = extension;
   for (const name of ["Settings", "Statistics"]) {
-    await page.getByText("Menu", { exact: true }).click();
-    const navigation = page.getByRole("button", { name, exact: true });
-    await expect(navigation).toHaveAttribute("title", name);
-    await navigation.click();
+    await navigate(page, name);
     const panel = page.locator(".subview");
     const dimensions = await panel.evaluate((element) => ({
       vertical: element.scrollHeight > element.clientHeight,

@@ -40,13 +40,18 @@ for creation. Do not add instructions about editing tasks; the pencil's tooltip
 and accessible name explain its action.
 
 Use one labeled Menu disclosure for Timer, Tasks, Statistics, and Settings.
-Keep it closed initially and close it on selection, Escape, and outside clicks.
-Pair text labels with familiar icons in full-width rows. Mark the current page with stronger text and
-a slim accent at the start of the row. Keep the keyboard focus outline distinct.
-Show the Flow wordmark only on the timer. Secondary pages use their title in
-the same header position: Your Tasks, Your Focus, and Your Flow (Settings).
-Do not stack a page title beneath the wordmark or introduce a large back bar.
-Tasks, Statistics, and Settings include a Back to timer button in the header.
+Start with navigation collapsed and keep it open when a destination is selected.
+The hamburger lines ease into a right chevron over 260ms and reverse on close.
+The middle line narrows and fades as the outer lines meet. The chevron, Escape,
+outside clicks, and moving focus away close the menu. Keep the Flow
+wordmark and Menu toggle in the same positions on every page.
+Clicking the Flow wordmark returns to the timer.
+Open a horizontal row of 32px icon buttons with 6px gaps between them. A softly
+tinted capsule sits behind the row and toggle. Give each icon a tooltip and
+accessible name. Mark the current page with a short accent underline and keep
+the keyboard focus outline distinct.
+Use a compact heading below the shared header for Your Tasks, Your Focus, and
+Your Flow (Settings). The Timer icon returns to the timer from each page.
 Both task entry points open the same screen. The task editor has a compact Back to
 tasks control and a secondary heading. Empty statistics describe the missing data.
 
@@ -133,10 +138,10 @@ task cards retain the normal text role over a soft accent tint. Light appearance
   and pale lavender at 22% in both dark modes.
   Keep its resting border unchanged on hover and press, and retain the keyboard focus outline.
   Screens and countdowns appear immediately, without entrance animation,
-  translation, scaling, or bouncing. The navigation menu unveils from top to bottom
-  over 220ms with a soft opacity change and a gentle chevron turn, without moving
-  or resizing its panel. Finish the reveal immediately when an item gains keyboard
-  focus. Reduced motion shows it instantly. Switch knobs stretch briefly while pressed.
+  translation, scaling, or bouncing. The navigation buttons unfold from the center
+  of the Menu toggle in slightly staggered 300ms animations. They grow from small
+  circles into their final shape while the popup stays the same size. Keyboard focus
+  and reduced motion show the full row immediately. Switch knobs stretch briefly while pressed.
   Avoid hard pedestal shadows. Frosted glass is used only on the Tasks surfaces
   described below; other screens and blocking overlays keep opaque surfaces.
   Reduced-motion mode removes transitions, stretching,
@@ -168,6 +173,10 @@ canvas (`--bg`, light `#e4dcfa`) with the warm wash anchored at the top, fading 
 70%. Do not replace it with the paler card/surface role. Both idle and running
 states use this canvas, with the matching deep background role in dark mode.
 Center a single 220px circular start action within the 220px timer area.
+Place quiet minus, Edit duration, and plus controls in a symmetric row below the idle circle.
+Keep them separate from the start button. Minus and plus adjust by five minutes.
+Edit duration opens a labeled numeric field for exact minutes, with single-minute arrow steps
+and ten-minute Page Up and Page Down steps. Keep the circle geometry stable.
 Use three groups: an independent task button at the top, dominant 56px timer
 digits in the middle, and one 11px daily summary below. Show "Today 30m" without
 a scheduled goal or "Today 30m ? Goal 1h" with one. Keep accessible daily-goal
@@ -312,11 +321,11 @@ modal must lock document scrolling and intercept wheel/touch gestures outside th
 warning, including gestures over nested feeds. Contain scrolling inside the
 warning on small screens; stop page keyboard handlers while it is open. Restore
 the page's original inline scroll styles and remove input guards when it closes.
+Keep the reader's scroll position when focus resumes after a break.
 Closed, navigated-away, and discarded tabs must not fail the timer command.
-If a still-blocked open page rejects the overlay, recheck the deadline, URL, and
-site permission before navigating it to the existing blocking page. Do not
-redirect unrelated pages or bypass revoked site access. Surface a blocking error
-if neither method works, retaining the underlying causes for local diagnostics.
+If a still-blocked open page rejects the overlay, preserve the page and surface
+a blocking error with the underlying cause for local diagnostics. Use the
+blocking page for new matching navigations during focus.
 The blocking page uses a compact centered panel with 28px headings. The overlay
 uses a maximum 300px panel, 20px padding, and the same light/dark roles, including
 changes to the saved theme while visible. This requires no additional extension
@@ -350,6 +359,15 @@ temporary offscreen document, independently of banners and without accessing the
 video page. Settings includes a sound toggle and preview. Keep counting after target
 is off by default. Changes apply during the countdown and to future sessions.
 Overtime preserves the same session and reveals the existing end-focus and break actions.
+Place Start with a break and Auto cycle below Keep counting in Timing. The opening
+break uses the default break duration and leads into the planned focus timer.
+Show a break-first cue on the idle circle and a Start focus now action during the
+opening break. While Auto cycle is enabled, hitting
+the focus target starts a default break immediately and completing a break starts
+a default focus timer. Completion notifications describe the new phase. The
+automatic break notification offers End break to start the next focus timer early. Ending
+the session from a blocked website saves partial focus time, turns off Auto cycle,
+and releases website blocking across tabs.
 
 Give icon-only controls native hover titles and accessible names; do not rely on
 the icon alone. Native titles avoid clipping tooltips inside scroll containers.

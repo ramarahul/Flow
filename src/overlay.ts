@@ -29,6 +29,11 @@ export async function installFocusOverlay() {
     dialog = null;
   };
   const lockPage = () => {
+    const { scrollX: left, scrollY: top } = window;
+    const restorePosition = () => {
+      if (window.scrollX !== left || window.scrollY !== top)
+        window.scrollTo({ left, top, behavior: "instant" });
+    };
     const saved: {
       style: CSSStyleDeclaration;
       name: string;
@@ -90,7 +95,9 @@ export async function installFocusOverlay() {
         if (value) style.setProperty(name, value, priority);
         else style.removeProperty(name);
       }
+      restorePosition();
     };
+    return restorePosition;
   };
   const update = (data: OverlayData) => {
     latest = data;
@@ -254,9 +261,10 @@ export async function installFocusOverlay() {
     shadow.adoptedStyleSheets = [style];
     shadow.append(dialog);
     document.documentElement.append(host);
-    lockPage();
+    const restorePosition = lockPage();
     dialog.showModal();
-    title.focus();
+    title.focus({ preventScroll: true });
+    restorePosition();
   };
   const listener = (
     changes: { [key: string]: chrome.storage.StorageChange },

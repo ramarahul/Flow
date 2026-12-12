@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Bell,
@@ -15,7 +15,6 @@ import {
 import {
   defaults,
   focusActionWindow,
-  focusPresets,
   remaining,
   site,
   type Action,
@@ -31,6 +30,7 @@ import { taskProgress } from "./goals";
 import { LiquidBackground } from "./LiquidBackground";
 import { TaskPicker, TaskViews } from "./TaskViews";
 import { AppHeader, type View } from "./AppHeader";
+import { FocusDurationControls } from "./FocusDurationControls";
 const clock = (ms: number) => {
   const s = Math.ceil(Math.abs(ms) / 1000);
   return `${Math.floor(s / 60)
@@ -42,11 +42,10 @@ function App() {
     [loaded, setLoaded] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [startingFocus, setStartingFocus] = useState(false),
+    [startingSession, setStartingSession] = useState(false),
     [now, setNow] = useState(Date.now()),
     [view, setView] = useState<View>("timer"),
     [minutes, setMinutes] = useState(10),
-    [customDuration, setCustomDuration] = useState(false),
     [host, setHost] = useState(""),
     [confirmReset, setConfirmReset] = useState(false),
     [soundPreviewed, setSoundPreviewed] = useState(false);
@@ -96,12 +95,14 @@ function App() {
     isBreak = t.mode === "break" || t.mode === "breakDone",
     left = remaining(t, now);
   const selectedMinutes = s.showDuration ? minutes : s.focus;
+  const startLabel = s.startWithBreak
+    ? `Start with a ${s.break} minute break, then ${selectedMinutes} minutes of focus`
+    : `Start ${selectedMinutes} minute timer`;
   const previousMode = useRef(t.mode);
   useEffect(() => {
     if (previousMode.current !== "idle" && t.mode === "idle") {
       setView("timer");
       setMinutes(s.focus);
-      setCustomDuration(false);
     }
     previousMode.current = t.mode;
   }, [t.mode, s.focus]);
@@ -174,6 +175,15 @@ function App() {
         </div>
       )}
       <div className="screen-content" key={view}>
+        {loaded && view !== "timer" && (
+          <h1 className="page-heading">
+            {view === "tasks"
+              ? "Your Tasks"
+              : view === "stats"
+                ? "Your Focus"
+                : "Your Flow"}
+          </h1>
+        )}
         {!loaded ? (
           <div className="loading">Opening Flow…</div>
         ) : view === "timer" ? (
@@ -215,16 +225,16 @@ function App() {
                         selectedMinutes > 720
                       }
                       onClick={async () => {
-                        setStartingFocus(true);
+                        setStartingSession(true);
                         try {
                           await send({ type: "start", minutes: selectedMinutes });
                         } finally {
-                          setStartingFocus(false);
+                          setStartingSession(false);
                         }
                       }}
-                      aria-busy={startingFocus}
-                      aria-label={`Start ${selectedMinutes} minute timer`}
-                      title="Click to start focus"
+                      aria-busy={startingSession}
+                      aria-label={startLabel}
+                      title={s.startWithBreak ? startLabel : "Click to start focus"}
                     >
                       {!taskPicker && (
                         <span className="start-eyebrow" role="status">
@@ -232,10 +242,22 @@ function App() {
                         </span>
                       )}
                       <span className="digits">{clock(selectedMinutes * 60000)}</span>
-                      {!taskPicker && (
+                      {s.startWithBreak && (
+                        <span className="start-break-hint">
+                          Break first · {s.break} min
+                        </span>
+                      )}
+                      {!taskPicker && !s.startWithBreak && (
                         <span className="start-cue start-hint">Click to begin</span>
                       )}
                     </button>
+                    {s.showDuration && (
+                      <FocusDurationControls
+                        minutes={minutes}
+                        onChange={setMinutes}
+                        disabled={busy}
+                      />
+                    )}
                   </TimerOrbit>
                 </div>
               ) : (
@@ -247,55 +269,7 @@ function App() {
                 />
               )}
             </section>
-            {!active ? (
-              s.showDuration ? (
-                <>
-                  <label className="duration-picker">
-                    <span>Duration</span>
-                    <select
-                      aria-label="Focus duration"
-                      value={
-                        customDuration || !focusPresets.includes(minutes)
-                          ? "custom"
-                          : minutes
-                      }
-                      onChange={(e) => {
-                        const isCustom = e.target.value === "custom";
-                        setCustomDuration(isCustom);
-                        if (!isCustom) setMinutes(Number(e.target.value));
-                      }}
-                    >
-                      {focusPresets.map((m) => (
-                        <option key={m} value={m}>
-                          {m} minutes
-                        </option>
-                      ))}
-                      <option value="custom">Custom duration</option>
-                    </select>
-                  </label>
-                  {(customDuration || !focusPresets.includes(minutes)) && (
-                    <label className="inline-input">
-                      Minutes
-                      <span>
-                        <input
-                          aria-label="Custom focus minutes"
-                          type="number"
-                          min="1"
-                          max="720"
-                          value={minutes}
-                          onChange={(e) => setMinutes(Number(e.target.value))}
-                        />{" "}
-                        min
-                      </span>
-                    </label>
-                  )}
-                </>
-              ) : null
-            ) : (
-              <>
-                <SessionActions data={data} now={now} busy={busy} send={send} />
-              </>
-            )}
+            {active && <SessionActions data={data} now={now} busy={busy} send={send} />}
           </>
         ) : view === "tasks" ? (
           <TaskViews data={data} now={now} send={send} onBack={() => setView("timer")} />
@@ -356,6 +330,33 @@ function App() {
                 break. Changes apply to your current focus session before it reaches its
                 target and to future sessions.
               </p>
+              <label className="setting">
+                Start with a break
+                <input
+                  type="checkbox"
+                  aria-describedby="setting-start-break-help"
+                  checked={s.startWithBreak}
+                  onChange={(event) => update({ startWithBreak: event.target.checked })}
+                />
+              </label>
+              <p className="quiet" id="setting-start-break-help">
+                Use your default break before focus when you start a session or turn on
+                Auto cycle while idle.
+              </p>
+              <label className="setting">
+                Auto cycle
+                <input
+                  type="checkbox"
+                  aria-describedby="setting-auto-cycle-help"
+                  checked={s.autoCycle}
+                  onChange={(event) => update({ autoCycle: event.target.checked })}
+                />
+              </label>
+              <p className="quiet" id="setting-auto-cycle-help">
+                Alternates between focus and breaks using your default durations. Focus
+                goes to break at the target, even with Keep counting on. Turn off to
+                finish the current session without continuing the cycle.
+              </p>
             </section>
             <section className="settings-group" aria-labelledby="appearance-heading">
               <h2 className="section-label" id="appearance-heading">
@@ -373,7 +374,7 @@ function App() {
                 </select>
               </label>
               <label className="setting">
-                Show duration on home
+                Show duration controls on home
                 <input
                   type="checkbox"
                   aria-describedby="setting-duration-help"
@@ -383,7 +384,6 @@ function App() {
                     void update({ showDuration: visible }).then((next) => {
                       if (next) {
                         setMinutes(next.settings.focus);
-                        setCustomDuration(false);
                       }
                     });
                   }}
@@ -617,7 +617,6 @@ function App() {
                         if (d) {
                           setConfirmReset(false);
                           setMinutes(d.settings.focus);
-                          setCustomDuration(false);
                         }
                       })
                     }

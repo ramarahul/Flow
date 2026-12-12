@@ -35,30 +35,17 @@ async function blockableTab(data: Data, id: number) {
 }
 
 export async function blockOpenTab(data: Data, id: number) {
-  if (!(await blockableTab(data, id))) return;
+  const tab = await blockableTab(data, id);
+  if (!tab) return;
   try {
     await chrome.scripting.executeScript({
       target: { tabId: id },
       func: installFocusOverlay,
     });
   } catch (error) {
-    const tab = await blockableTab(data, id);
-    if (!tab) return;
-    const url = new URL((tab.pendingUrl ?? tab.url)!);
-    const permitted = await chrome.permissions.contains({
-      origins: [`${url.protocol}//${url.hostname}/*`],
-    });
-    if (!permitted) throw error;
-    // Recheck after the permission lookup: never redirect a closed, changed, or expired tab.
     const current = await blockableTab(data, id);
-    if (!current || new URL((current.pendingUrl ?? current.url)!).origin !== url.origin)
-      return;
-    try {
-      await chrome.tabs.update(id, { url: chrome.runtime.getURL("blocked.html") });
-    } catch (redirectError) {
-      if (!(await blockableTab(data, id))) return;
-      throw new AggregateError([error, redirectError], "Both blocking methods failed.");
-    }
+    if (current && (current.pendingUrl ?? current.url) === (tab.pendingUrl ?? tab.url))
+      throw error;
   }
 }
 

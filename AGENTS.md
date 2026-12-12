@@ -1,5 +1,22 @@
 # Flow engineering instructions
 
+## Feature preservation requires owner approval
+
+- Read [FEATURES.md](FEATURES.md) and identify affected feature IDs before editing
+  product code, tests, permissions, dependencies, or build behavior.
+- Stop before removing, disabling, replacing without parity, or materially
+  reducing any existing capability. Ask the project owner for explicit
+  approval covering each affected feature ID and its specific loss. This also
+  applies to incidental losses from cleanup, refactors, migrations, dependency
+  updates, or fixes. If you discover a loss while working, pause the affected
+  work and preserve or restore the behavior before proposing the tradeoff.
+- An explicit request to remove a feature authorizes only the named behavior.
+  Ask before accepting additional losses. A broad cleanup request, silence,
+  and passing tests do not constitute approval.
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md) for impact assessment, approval
+  records, and verification. Protect current behaviors missing from the catalog
+  and document them when identified.
+
 Apply these rules when adding, changing, or removing features. Follow the user's
 requested scope and preserve unrelated work. Prefer simple, readable solutions
 over abstractions introduced for hypothetical future requirements.
@@ -29,7 +46,7 @@ over abstractions introduced for hypothetical future requirements.
 - The permanent default task uses null attribution, including its daily goal.
   Its editable metadata must not replace that identity or rewrite history. Keep
   archive/delete protection at the command boundary, not only in the UI.
-- When removing a feature, trace and remove its UI, actions, effects, tests,
+- After owner approval, trace the removal through UI, actions, effects, tests,
   styling, permissions, and documentation as applicable. Preserve existing data
   deliberately; do not remove shared code still used by another feature.
 

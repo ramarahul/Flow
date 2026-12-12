@@ -1,6 +1,16 @@
-Describe the user-visible change and why it is needed.
+## Change
 
-Validation:
+Describe the user-visible change and why it is needed. List affected feature IDs
+from `FEATURES.md`, including indirect effects.
+
+## Feature preservation
+
+State which behaviors are preserved and how they were verified. For every
+removal, restriction, or replacement without parity, describe the loss and link
+to the owner's explicit approval. Include migration and user-data impact where
+applicable. See `CONTRIBUTING.md` for the procedure.
+
+## Validation
 
 - [ ] Formatting, TypeScript, unit/tooling tests, package validation, and Chromium E2E pass.
 - [ ] Add meaningful regression coverage for changed behavior.

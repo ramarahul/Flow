@@ -9,7 +9,8 @@ focus statistics.
 or the [silent version](assets/video/flow-promo-1280x720.mp4).
 
 The current interface, captured from the extension with illustrative task and
-history data. Click an image to view it at full resolution.
+history data. Click the Flow logo in Tasks, Statistics, or Settings to return to
+the timer in one click. Click an image to view it at full resolution.
 
 ![Flow home screen with its ten-minute focus timer](screenshots/flow-01-start-timer-1280x800.png)
 
@@ -22,6 +23,9 @@ history data. Click an image to view it at full resolution.
 | ![Flow weekly focus statistics](screenshots/flow-04-focus-statistics-1280x800.png) | ![Flow blocking a distracting website during focus](screenshots/flow-05-website-blocking-1280x800.png) |
 
 ## Features
+
+See the [numbered feature catalog](FEATURES.md) for current behavior and
+[CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow.
 
 The timer home uses a consistent 300px by 340px window. Tasks, Statistics, and
 Settings size naturally with bounded scrollable panels. Settings groups timing, appearance, alerts,
@@ -54,7 +58,17 @@ through **Menu > Tasks**. Settings and Statistics are in the same menu.
 The timer persists when you close the popup. At the focus target, time stops
 counting and website blocking ends. You have 30 seconds to choose **Repeat session**
 or **Take a break** from the popup or notification. Otherwise, Flow saves the session
-and returns home. Breaks start only when requested; ending a break returns home too.
+and returns home. Ending a break taken after focus returns home when Auto cycle is off.
+
+Enable **Start with a break** in Settings → Timing to use your default break before
+starting focus. It applies when you start a session or turn on Auto cycle while
+idle. Focus starts automatically when the opening break ends, or you can choose
+**Start focus now** to begin early.
+
+Enable **Auto cycle** in Settings → Timing to alternate focus and breaks automatically.
+It starts a timer immediately when idle, uses your default durations for new timers,
+and starts the break at the focus target even if Keep counting is on. Turn it off to
+let the current timer continue with your usual settings.
 
 Enable **Keep counting after target** in Settings to continue tracking focus until
 you choose **End focus** or **Take a break**. The target still triggers a completion
@@ -68,9 +82,9 @@ in Settings to check it. Sound is on for new installations; existing sound
 preferences are preserved. Chrome and your device must be unmuted. The chime uses
 a temporary local offscreen page; it does not access or interrupt video content.
 
-If an already-open blocked page cannot display the warning overlay, Flow uses
-its blocking page instead. Closed, discarded, or unrelated tabs are left alone;
-site access must still be granted.
+Flow shows an overlay on already-open blocked pages to preserve their contents.
+If the overlay cannot load, the page stays open and Flow reports the error.
+New visits to blocked sites still show Flow's blocking page.
 
 During a focus countdown, there are no pause or finish controls in the popup. To
 interrupt a session, use **End session and save partial time** on Flow's blocked-site

@@ -12,38 +12,45 @@ test("locks document and nested scrolling while the warning is open, then restor
     await page.route("https://overlay.test/**", (route) =>
       route.fulfill({
         contentType: "text/html",
-        body: `<style>html{overflow-y:scroll}body{margin:0;height:4000px}#feed{position:fixed;left:0;top:0;width:200px;height:500px;overflow:auto}#posts{height:5000px}button{position:fixed;left:10px;top:10px}</style><div id="feed"><div id="posts">A long feed</div></div><button onclick="window.pageClicks++">Page action</button>`,
+        body: `<style>html{overflow-y:scroll}body{margin:0;height:4000px}#feed{position:fixed;left:0;top:0;width:200px;height:500px;overflow:auto}#posts{height:5000px}button{position:fixed;left:10px;top:10px}</style><div id="feed"><div id="posts">A long feed</div></div><button onclick="window.pageClicks++">Page action</button><input aria-label="Draft">`,
       }),
     );
     await page.goto("https://overlay.test/");
+    const draft = page.getByRole("textbox", { name: "Draft" });
+    await draft.fill("Unsaved page input");
     await page.evaluate(() => {
       window.pageClicks = 0;
-      window.scrollTo(0, 250);
-      document.querySelector("#feed").scrollTop = 100;
       document.documentElement.style.setProperty("overflow-y", "scroll", "important");
       const showModal = HTMLDialogElement.prototype.showModal;
       HTMLDialogElement.prototype.showModal = function () {
         window.warning = this;
         return showModal.call(this);
       };
+      // Some pages reposition the document when focus leaves their content.
+      document.addEventListener("focusin", (event) => {
+        if (event.target === window.warning?.getRootNode().host) window.scrollTo(0, 0);
+      });
+      const timerState = (mode) => ({
+        settings: { blocking: true, sites: ["overlay.test"] },
+        timer: {
+          mode,
+          paused: false,
+          anchor: Date.now(),
+          session: { focusMs: 0, targetMs: 600000 },
+        },
+      });
       Object.defineProperty(window, "chrome", {
         configurable: true,
         value: {
           storage: {
-            local: {
-              get: async () => ({
-                flow: {
-                  settings: { blocking: true, sites: ["overlay.test"] },
-                  timer: {
-                    mode: "focus",
-                    paused: false,
-                    anchor: Date.now(),
-                    session: { focusMs: 0, targetMs: 600000 },
-                  },
-                },
-              }),
+            local: { get: async () => ({ flow: timerState("break") }) },
+            onChanged: {
+              addListener(listener) {
+                window.setTimerMode = (mode) =>
+                  listener({ flow: { newValue: timerState(mode) } }, "local");
+              },
+              removeListener() {},
             },
-            onChanged: { addListener() {}, removeListener() {} },
           },
           runtime: { sendMessage: async () => ({}) },
         },
@@ -61,7 +68,26 @@ test("locks document and nested scrolling while the warning is open, then restor
     await page.waitForFunction(() => window.overlayReady);
     const positions = () =>
       page.evaluate(() => [window.scrollY, document.querySelector("#feed").scrollTop]);
+    for (const [top, feedTop] of [
+      [250, 100],
+      [525, 225],
+    ]) {
+      await page.evaluate(
+        ([top, feedTop]) => {
+          window.scrollTo(0, top);
+          document.querySelector("#feed").scrollTop = feedTop;
+          window.setTimerMode("focus");
+        },
+        [top, feedTop],
+      );
+      expect(await positions()).toEqual([top, feedTop]);
+      expect(await page.evaluate(() => window.warning.open)).toBe(true);
+      await page.evaluate(() => window.setTimerMode("break"));
+      expect(await positions()).toEqual([top, feedTop]);
+      await expect(draft).toHaveValue("Unsaved page input");
+    }
     const original = await positions();
+    await page.evaluate(() => window.setTimerMode("focus"));
     await page.mouse.move(50, 100);
     await page.mouse.wheel(0, 600);
     await page.keyboard.press("PageDown");
@@ -117,6 +143,8 @@ test("locks document and nested scrolling while the warning is open, then restor
     });
     await page.mouse.click(button.x, button.y);
     await expect.poll(() => page.evaluate(() => window.warning.open)).toBe(false);
+    await expect(draft).toHaveValue("Unsaved page input");
+    expect(await positions()).toEqual(original);
     expect(
       await page.evaluate(() => [
         document.documentElement.style.getPropertyValue("overflow-y"),

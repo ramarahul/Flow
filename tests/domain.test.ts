@@ -10,7 +10,6 @@ import {
   validateData,
   site,
   migrate,
-  focusPresets,
   validateSettings,
 } from "../src/domain.js";
 const start = (now = 1000) =>
@@ -26,6 +25,30 @@ describe("continuous focus sessions", () => {
       () => validateSettings({ ...defaults().settings, keepCounting: "yes" }),
       /Invalid settings/,
     );
+  });
+
+  it("preserves a manual opening break and starts the requested focus early on skip", () => {
+    let data = defaults();
+    Reflect.deleteProperty(data.settings, "startWithBreak");
+    assert.equal(migrate(data, 1000).settings.startWithBreak, false);
+    assert.equal(validateData(data).settings.startWithBreak, false);
+    assert.throws(
+      () => validateSettings({ ...defaults().settings, startWithBreak: "yes" }),
+      /Invalid settings/,
+    );
+    data = reduce(data, { type: "settings", settings: { startWithBreak: true } }, 1000);
+    data = reduce(data, { type: "start", minutes: 17 }, 1000);
+    assert.equal(data.timer.mode, "break");
+    assert.equal(data.timer.breakTargetMs, 5 * minute);
+    data = migrate(data, 16000);
+    assert.equal(data.settings.startWithBreak, true);
+    assert.equal(data.timer.openingBreak, true);
+    data = reduce(data, { type: "skip" }, 16000);
+    assert.equal(data.timer.mode, "focus");
+    assert.equal(data.timer.anchor, 16000);
+    assert.equal(data.timer.session?.targetMs, 17 * minute);
+    assert.equal(data.timer.session?.breakMs, 15000);
+    assert.equal(data.history.length, 0);
   });
   it("keeps counting past the target and saves overtime precisely when finished", () => {
     let data = defaults();
@@ -249,7 +272,6 @@ describe("continuous focus sessions", () => {
   });
   it("uses ten minutes by default and migrates the previous default only once", () => {
     assert.equal(defaults().settings.focus, 10);
-    assert.deepEqual(focusPresets, [10, 20, 30, 60, 90, 180]);
     const oldDefault = defaults();
     oldDefault.defaultsVersion = 2;
     oldDefault.settings.focus = 20;

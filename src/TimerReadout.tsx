@@ -72,9 +72,11 @@ export function TimerReadout({
       </TimerOrbit>
       {(isBreak || (targetReached && timer.completedAt === undefined)) && (
         <p className="timer-caption">
-          {isBreak
-            ? "Your focus time is saved."
-            : "Your focus keeps counting automatically."}
+          {timer.openingBreak
+            ? "Focus starts when this break ends."
+            : isBreak
+              ? "Your focus time is saved."
+              : "Your focus keeps counting automatically."}
         </p>
       )}
       {targetReached && timer.completedAt === undefined && (

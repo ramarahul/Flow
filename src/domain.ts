@@ -26,6 +26,7 @@ export interface Session {
   taskId?: string | null;
 }
 export interface Timer {
+  openingBreak?: true;
   keepCounting?: boolean;
   completedAt?: number;
   mode: Mode;
@@ -42,6 +43,8 @@ export interface Settings {
   notifications: boolean;
   sound: boolean;
   keepCounting: boolean;
+  autoCycle: boolean;
+  startWithBreak: boolean;
   blocking: boolean;
   sites: string[];
   theme: "system" | "light" | "dark";
@@ -62,7 +65,6 @@ export interface Data {
 }
 export const minute = 60_000;
 export const focusActionWindow = 30_000;
-export const focusPresets = [10, 20, 30, 60, 90, 180];
 export const emptyTimer = (): Timer => ({
   mode: "idle",
   paused: false,
@@ -82,6 +84,8 @@ export const defaults = (): Data => ({
     notifications: true,
     sound: true,
     keepCounting: false,
+    autoCycle: false,
+    startWithBreak: false,
     blocking: false,
     sites: [],
     theme: "system",
@@ -187,6 +191,8 @@ export function migrate(input: unknown, now: number): Data {
       : null;
   if (
     (d.timer.keepCounting !== undefined && typeof d.timer.keepCounting !== "boolean") ||
+    (d.timer.openingBreak !== undefined &&
+      (d.timer.openingBreak !== true || d.timer.mode !== "break")) ||
     !["idle", "focus", "break", "breakDone"].includes(d.timer.mode) ||
     typeof d.timer.paused !== "boolean" ||
     (d.timer.anchor !== null && !Number.isFinite(d.timer.anchor)) ||
@@ -270,7 +276,8 @@ export function migrate(input: unknown, now: number): Data {
 export type Action =
   | TaskAction
   | { type: "selectTask"; taskId: string | null }
-  | { type: "start" | "extend" | "break" | "extendBreak"; minutes: number }
+  | { type: "start"; minutes: number; withBreak?: boolean }
+  | { type: "extend" | "break" | "extendBreak"; minutes: number }
   | {
       type:
         | "pause"
@@ -364,16 +371,23 @@ export function reduce(
   }
   if (action.type === "start") {
     if (t.mode !== "idle") return d;
+    if (action.withBreak !== undefined && typeof action.withBreak !== "boolean")
+      throw new Error("Invalid starting phase.");
+    const withBreak = action.withBreak ?? d.settings.startWithBreak;
+    const targetMs = duration(action.minutes);
     d.timer = {
       ...emptyTimer(),
-      mode: "focus",
+      mode: withBreak ? "break" : "focus",
+      ...(withBreak
+        ? { openingBreak: true, breakTargetMs: duration(d.settings.break) }
+        : {}),
       keepCounting: d.settings.keepCounting,
       anchor: now,
       session: {
         id,
         startedAt: now,
-        targetMs: duration(action.minutes),
-        plannedMs: duration(action.minutes),
+        targetMs,
+        plannedMs: targetMs,
         focusMs: 0,
         breakMs: 0,
         segments: [],
@@ -383,25 +397,45 @@ export function reduce(
     return d;
   }
   if (!t.session) return d;
+  if (
+    t.openingBreak &&
+    (action.type === "skip" ||
+      (action.type === "tick" && !t.paused && remaining(t, now) <= 0))
+  ) {
+    settle(t, now + Math.min(0, remaining(t, now)));
+    d.timer = {
+      ...emptyTimer(),
+      mode: "focus",
+      anchor: now,
+      keepCounting: d.settings.keepCounting,
+      session: t.session,
+    };
+    return d;
+  }
   if (action.type === "completeTarget" && t.mode === "focus" && !t.paused) {
-    if (t.keepCounting) {
+    if (t.keepCounting && !d.settings.autoCycle) {
       if (remaining(t, now) <= 0) t.notified = true;
       return d;
     }
     if (t.completedAt === undefined && remaining(t, now) <= 0) {
       // Preserve intervals already saved by older versions that allowed overtime.
-      const end = Math.max(
-        now + remaining(t, now),
-        t.session.segments.reduce(
-          (latest, segment) => Math.max(latest, segment.end),
-          t.session.startedAt,
-        ),
-      );
+      const end =
+        t.keepCounting && t.notified
+          ? now
+          : Math.max(
+              now + remaining(t, now),
+              t.session.segments.reduce(
+                (latest, segment) => Math.max(latest, segment.end),
+                t.session.startedAt,
+              ),
+            );
       settle(t, end);
       t.anchor = null;
       t.completedAt = end;
       t.notified = true;
     }
+    if (t.completedAt !== undefined && d.settings.autoCycle)
+      return reduce(d, { type: "takeBreak" }, now);
     if (t.completedAt !== undefined && now >= t.completedAt + focusActionWindow)
       archive(d, t.completedAt, "finished");
     return d;
@@ -463,6 +497,8 @@ export function validateSettings(raw: unknown): Settings {
     typeof s.notifications !== "boolean" ||
     typeof s.sound !== "boolean" ||
     (s.keepCounting !== undefined && typeof s.keepCounting !== "boolean") ||
+    (s.autoCycle !== undefined && typeof s.autoCycle !== "boolean") ||
+    (s.startWithBreak !== undefined && typeof s.startWithBreak !== "boolean") ||
     typeof s.blocking !== "boolean" ||
     (s.showDuration !== undefined && typeof s.showDuration !== "boolean") ||
     (s.showTask !== undefined && typeof s.showTask !== "boolean") ||
@@ -478,6 +514,8 @@ export function validateSettings(raw: unknown): Settings {
     notifications: s.notifications,
     sound: s.sound,
     keepCounting: s.keepCounting ?? false,
+    autoCycle: s.autoCycle ?? false,
+    startWithBreak: s.startWithBreak ?? false,
     blocking: s.blocking,
     theme: s.theme,
     showDuration: s.showDuration ?? true,
