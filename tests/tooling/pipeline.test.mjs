@@ -73,6 +73,13 @@ it("protects PR jobs and gates on every stage, including merge-queue checks", as
   assert("merge_group" in ci.on);
   assert(!("pull_request_target" in ci.on));
   assert.deepEqual(ci.jobs.gate.needs, ["quality", "build", "e2e", "security"]);
+  const qualitySteps = ci.jobs.quality.steps;
+  assert.equal(qualitySteps[0].with["fetch-depth"], 0);
+  assert.equal(
+    qualitySteps.find((step) => step.run === "npm run test:tooling").env
+      .FLOW_FEATURE_BASE,
+    "${{ github.event.pull_request.base.sha }}",
+  );
   assert.match(ci.jobs.gate.if, /always/);
   for (const job of Object.values(ci.jobs))
     for (const step of job.steps ?? []) {
