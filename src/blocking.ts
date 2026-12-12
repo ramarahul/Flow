@@ -23,19 +23,30 @@ export function shouldBlock(data: Data, value?: string): boolean {
   }
 }
 
-export async function blockOpenTab(data: Data, id: number) {
+async function blockableTab(data: Data, id: number) {
   let tab: chrome.tabs.Tab;
   try {
     tab = await chrome.tabs.get(id);
   } catch {
     return;
   } // A tab can close after the query.
-  // Re-read the URL so a tab that has navigated away is left alone.
-  if (!shouldBlock(data, tab.pendingUrl ?? tab.url)) return;
-  await chrome.scripting.executeScript({
-    target: { tabId: id },
-    func: installFocusOverlay,
-  });
+  if (tab.discarded || !shouldBlock(data, tab.pendingUrl ?? tab.url)) return;
+  return tab;
+}
+
+export async function blockOpenTab(data: Data, id: number) {
+  const tab = await blockableTab(data, id);
+  if (!tab) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId: id },
+      func: installFocusOverlay,
+    });
+  } catch (error) {
+    const current = await blockableTab(data, id);
+    if (current && (current.pendingUrl ?? current.url) === (tab.pendingUrl ?? tab.url))
+      throw error;
+  }
 }
 
 export async function blockOpenTabs(data: Data) {
@@ -59,5 +70,6 @@ export async function blockOpenTabs(data: Data) {
   if (failed.length)
     throw new Error(
       `Unable to show the focus warning in ${failed.length} open tab(s). Check Flow's site access in Chrome and reopen Flow to retry.`,
+      { cause: new AggregateError(failed.map((result) => result.reason)) },
     );
 }

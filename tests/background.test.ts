@@ -13,6 +13,7 @@ let stored = defaults();
 let completion = false;
 let badge = "";
 let badgeTitle = "";
+let toolbarIcon: Record<number, string> = {};
 const nativeNow = Date.now;
 let testNow = +new Date(2026, 10, 9, 12);
 Date.now = () => testNow;
@@ -23,12 +24,19 @@ let rules: chrome.declarativeNetRequest.Rule[] = [];
 let permitted = true;
 let failWrite = false;
 let notifications = 0;
+let sounds = 0;
+let offscreenOpen = false;
+let failSound = false;
+let failToolbar = false;
+let offscreenCreations = 0;
 let notificationButton: (id: string, index: number) => void;
 let latestNotice:
   { id: string; options: chrome.notifications.NotificationOptions } | undefined;
 let clearedNotices: string[] = [];
 let openTabs: chrome.tabs.Tab[] = [];
 let overlaidTabs: number[] = [];
+let overlayFailure: (() => void) | undefined;
+let redirectedTabs: number[] = [];
 let tabUpdated: (id: number, change: { url?: string; status?: string }) => void;
 const alarms = new Map<string, { when: number }>();
 let alarmFired: (alarm: { name: string }) => void;
@@ -41,6 +49,13 @@ const mock = {
       if (!tab) throw new Error("Tab closed");
       return structuredClone(tab);
     },
+    update: async (id: number, changes: { url: string }) => {
+      const tab = openTabs.find((tab) => tab.id === id);
+      if (!tab) throw new Error("Tab closed");
+      redirectedTabs.push(id);
+      tab.url = changes.url;
+      return structuredClone(tab);
+    },
     onUpdated: {
       addListener: (listener: typeof tabUpdated) => {
         tabUpdated = listener;
@@ -49,12 +64,24 @@ const mock = {
   },
   scripting: {
     executeScript: async (options: { target: { tabId: number }; func: () => void }) => {
+      if (overlayFailure) {
+        overlayFailure();
+        throw new Error("Script injection unavailable");
+      }
       assert.equal(typeof options.func, "function");
       overlaidTabs.push(options.target.tabId);
       return [];
     },
   },
   runtime: {
+    ContextType: { OFFSCREEN_DOCUMENT: "OFFSCREEN_DOCUMENT" },
+    getContexts: async () => (offscreenOpen ? [{}] : []),
+    sendMessage: async (message: { target: string }) => {
+      assert.equal(message.target, "flow-audio");
+      if (failSound) return { error: "Audio unavailable" };
+      sounds++;
+      return { played: true };
+    },
     id: "test-flow",
     getURL: (path: string) => `chrome-extension://test-flow/${path}`,
     onMessage: {
@@ -73,6 +100,15 @@ const mock = {
         stored = structuredClone(value.flow);
         if (value.flowCompletion !== undefined) completion = value.flowCompletion;
       },
+    },
+  },
+  offscreen: {
+    Reason: { AUDIO_PLAYBACK: "AUDIO_PLAYBACK" },
+    createDocument: async (options: { url: string; reasons: string[] }) => {
+      assert.equal(options.url, "offscreen.html");
+      assert.deepEqual(options.reasons, ["AUDIO_PLAYBACK"]);
+      offscreenOpen = true;
+      offscreenCreations++;
     },
   },
   alarms: {
@@ -98,10 +134,15 @@ const mock = {
     },
   },
   action: {
+    setIcon: async ({ path }: { path: Record<number, string> }) => {
+      if (failToolbar) throw new Error("Toolbar icon unavailable");
+      toolbarIcon = path;
+    },
     setBadgeText: async ({ text }: { text: string }) => {
       badge = text;
     },
     setBadgeBackgroundColor: async () => {},
+    setBadgeTextColor: async () => {},
     setTitle: async ({ title }: { title: string }) => {
       badgeTitle = title;
     },
@@ -148,40 +189,264 @@ const send = (action: Action, blockedPage = false, popupOpened = false) =>
   await import("../src/background.js");
 }
 describe("background orchestration with mocked Chrome APIs", () => {
-  it("keeps a completion badge after the notification window and clears it only when acknowledged", async () => {
+  it("starts an auto cycle with one opening break and then alternates normally", async () => {
+    await send({
+      type: "settings",
+      settings: { autoCycle: true, startWithBreak: true, focus: 2, break: 1 },
+    });
+    assert.equal(stored.timer.mode, "break");
+    assert.equal(stored.timer.openingBreak, true);
+    assert.equal(alarms.get("flow-target")?.when, testNow + 60000);
+
+    advance(90000);
+    await Promise.all([send({ type: "tick" }), send({ type: "tick" })]);
+    assert.equal(stored.timer.mode, "focus");
+    assert.equal(stored.timer.anchor, testNow);
+    assert.equal(stored.timer.session?.targetMs, 120000);
+    assert.equal(stored.timer.session?.breakMs, 60000);
+    assert.equal(stored.timer.session?.focusMs, 0);
+    assert.equal(stored.history.length, 0);
+    assert.equal(sounds, 1);
+    assert.equal(latestNotice?.options.message, "Your next focus timer has started.");
+
+    advance(120000);
+    await send({ type: "tick" });
+    assert.equal(stored.timer.mode, "break");
+    assert.equal(stored.timer.openingBreak, undefined);
+    advance(60000);
+    await send({ type: "tick" });
+    assert.equal(stored.timer.mode, "focus");
+    assert.equal(stored.history.length, 1);
+  });
+
+  it("cycles on deadlines once, caps delayed accounting, and stops chaining when disabled", async () => {
+    const enabled = await send({
+      type: "settings",
+      settings: { autoCycle: true, focus: 2, break: 1, keepCounting: true },
+    });
+    const first = enabled.data?.timer.session;
+    assert.ok(first);
+    assert.equal(first.targetMs, 120000);
+    advance(180000);
+    await Promise.all([send({ type: "tick" }), send({ type: "tick" })]);
+    assert.equal(stored.timer.mode, "break");
+    assert.equal(stored.timer.breakTargetMs, 60000);
+    assert.equal(stored.timer.session?.focusMs, 120000);
+    assert.equal(stored.timer.anchor, testNow);
+    assert.equal(latestNotice?.options.message, "Your break has started.");
+    assert.deepEqual(latestNotice?.options.buttons, [{ title: "End break" }]);
+    assert.equal(sounds, 1);
+    assert.equal(alarms.get("flow-target")?.when, testNow + 60000);
+
+    await send({ type: "settings", settings: { focus: 3 } });
+    advance(90000);
+    notificationButton("flow-obsolete-focus-60000", 1);
+    await Promise.all([send({ type: "tick" }), send({ type: "tick" })]);
+    assert.equal(stored.timer.mode, "focus");
+    assert.equal(stored.timer.session?.targetMs, 180000);
+    assert.notEqual(stored.timer.session?.id, first.id);
+    assert.equal(stored.history.length, 1);
+    assert.equal(stored.history[0].breakMs, 60000);
+    assert.equal(latestNotice?.options.message, "Your next focus timer has started.");
+    assert.equal(sounds, 2);
+
+    advance(180000);
+    await send({ type: "tick" });
+    advance(60000);
+    await send({ type: "settings", settings: { autoCycle: false } });
+    assert.equal(stored.timer.mode, "idle");
+    assert.equal(stored.settings.keepCounting, true);
+    await send({ type: "tick" });
+    assert.equal(stored.timer.mode, "idle");
+    assert.equal(alarms.has("flow-target"), false);
+  });
+
+  it("ends an automatic break from its notification and ignores stale clicks", async () => {
+    await send({
+      type: "settings",
+      settings: { autoCycle: true, focus: 2, break: 1 },
+    });
+    advance(120000);
+    await send({ type: "tick" });
+    const notice = latestNotice!.id;
+    advance(15000);
+    notificationButton(notice, 0);
+    notificationButton(notice, 0);
+    await send({ type: "tick" });
+    assert.equal(stored.timer.mode, "focus");
+    assert.equal(stored.timer.anchor, testNow);
+    assert.equal(stored.settings.autoCycle, true);
+    assert.equal(stored.history.length, 1);
+    assert.equal(stored.history[0].breakMs, 15000);
+
+    advance(120000);
+    await send({ type: "tick" });
+    notificationButton(notice, 0);
+    await send({ type: "tick" });
+    assert.equal(stored.timer.mode, "break");
+    assert.equal(stored.history.length, 1);
+  });
+
+  it("plays one independent chime per target with banners disabled and reuses the audio document", async () => {
+    await send({
+      type: "settings",
+      settings: { notifications: false, sound: true, keepCounting: true },
+    });
+    await send({ type: "start", minutes: 1 });
+    advance(65000);
+    await Promise.all([send({ type: "tick" }), send({ type: "tick" })]);
+    assert.equal(sounds, 1);
+    assert.equal(notifications, 0);
+    assert.equal(offscreenCreations, 1);
+    assert.equal(stored.timer.completedAt, undefined);
+    assert.equal(stored.timer.mode, "focus");
+    assert.equal(alarms.has("flow-target"), false);
+    advance(120000);
+    await send({ type: "tick" });
+    assert.equal(sounds, 1);
+    assert.equal(stored.timer.mode, "focus");
+    await send({ type: "takeBreak" });
+    advance(6 * 60000);
+    await send({ type: "tick" });
+    assert.equal(sounds, 2);
+    assert.equal(offscreenCreations, 1);
+    assert.equal(stored.timer.mode, "idle");
+    assert(stored.history[0].focusMs >= 120000);
+  });
+  it("respects muted sound and plays after a late wake only once", async () => {
+    await send({ type: "settings", settings: { sound: false } });
     await send({ type: "start", minutes: 1 });
     advance(65000);
     await send({ type: "tick" });
-    assert.equal(badge, "✓");
+    assert.equal(sounds, 0);
+    assert.equal(latestNotice!.options.silent, true);
+    await send({ type: "finish" });
+    await send({ type: "settings", settings: { sound: true } });
+    await send({ type: "start", minutes: 1 });
+    advance(10 * 60000);
+    await send({ type: "tick" });
+    await send({ type: "tick" });
+    assert.equal(sounds, 1);
+    assert.equal(stored.timer.mode, "idle");
+  });
+  it("reports preview failures without affecting the timer and tolerates completion audio failures", async () => {
+    failSound = true;
+    const preview = await send({ type: "testSound" });
+    assert.match(preview.error!, /Audio unavailable/);
+    assert.equal(stored.timer.mode, "idle");
+    await send({ type: "start", minutes: 1 });
+    advance(65000);
+    const result = await send({ type: "tick" });
+    assert.equal(result.error, undefined);
+    assert.equal(stored.timer.anchor, null);
+    assert.equal(notifications, 1);
+    failSound = false;
+    await send({ type: "tick" });
+    assert.equal(sounds, 0);
+  });
+  it("shows running toolbar status through popup opens and clears it on breaks and stopping", async () => {
+    await send({ type: "start", minutes: 10 });
+    assert.equal(toolbarIcon[16], "icons/running-16.png");
+    assert.equal(toolbarIcon[32], "icons/running-32.png");
+    assert.equal(badgeTitle, "Flow: Focus running");
+    assert.equal(badge, "");
+    advance(60000);
+    await send({ type: "tick" }, false, true);
+    assert.equal(toolbarIcon[16], "icons/running-16.png");
+    assert.equal(badge, "");
+    await send({ type: "pause" }, true);
+    assert.equal(toolbarIcon[16], "icons/16.png");
+    assert.equal(badgeTitle, "Flow");
+    await send({ type: "start", minutes: 1 });
+    advance(65000);
+    await send({ type: "tick" });
+    assert.equal(toolbarIcon[16], "icons/16.png");
+    await send({ type: "repeat" });
+    assert.equal(toolbarIcon[16], "icons/running-16.png");
+    assert.equal(badge, "");
+    advance(65000);
+    await send({ type: "tick" });
+    await send({ type: "takeBreak" });
+    assert.equal(toolbarIcon[16], "icons/16.png");
+    assert.equal(badge, "II");
+    await send({ type: "skip" });
+    assert.equal(toolbarIcon[16], "icons/16.png");
+    assert.equal(badge, "");
+  });
+  it("keeps the quiet running icon during overtime even before completion is acknowledged", async () => {
+    await send({ type: "settings", settings: { keepCounting: true } });
+    await send({ type: "start", minutes: 1 });
+    advance(65000);
+    await send({ type: "tick" });
+    assert.equal(completion, true);
+    assert.equal(toolbarIcon[16], "icons/running-16.png");
+    assert.equal(badge, "");
+    assert.equal(badgeTitle, "Flow: Focus running");
+    await send({ type: "finish" });
+    assert.equal(toolbarIcon[16], "icons/16.png");
+  });
+  it("still sends completion alerts when the toolbar icon update fails", async () => {
+    await send({ type: "start", minutes: 1 });
+    advance(65000);
+    failToolbar = true;
+    try {
+      const result = await send({ type: "tick" });
+      assert.equal(result.error, undefined);
+      assert.equal(notifications, 1);
+      assert.equal(sounds, 1);
+      assert.equal(latestNotice!.options.title, "Focus complete");
+      await send({ type: "tick" });
+      assert.equal(notifications, 1);
+    } finally {
+      failToolbar = false;
+    }
+  });
+  it("keeps the completion tooltip without a badge until acknowledged", async () => {
+    await send({ type: "start", minutes: 1 });
+    advance(65000);
+    await send({ type: "tick" });
+    assert.equal(badge, "");
+    assert.equal(toolbarIcon[16], "icons/16.png");
+    assert.equal(toolbarIcon[32], "icons/32.png");
     assert.equal(badgeTitle, "Flow: Focus complete");
     advance(60000);
     await send({ type: "tick" });
     assert.equal(stored.timer.mode, "idle");
     assert.equal(completion, true);
-    assert.equal(badge, "✓");
+    assert.equal(badge, "");
+    assert.equal(toolbarIcon[16], "icons/16.png");
+    assert.equal(toolbarIcon[32], "icons/32.png");
     await send({ type: "settings", settings: { sound: true } });
-    assert.equal(badge, "✓");
+    assert.equal(badge, "");
+    assert.equal(toolbarIcon[16], "icons/16.png");
+    assert.equal(toolbarIcon[32], "icons/32.png");
     // A website overlay cannot pretend that the popup was opened.
     await send({ type: "tick" }, true, true);
-    assert.equal(badge, "✓");
+    assert.equal(badge, "");
+    assert.equal(toolbarIcon[16], "icons/16.png");
+    assert.equal(toolbarIcon[32], "icons/32.png");
     await send({ type: "tick" }, false, true);
     assert.equal(completion, false);
     assert.equal(badge, "");
     assert.equal(badgeTitle, "Flow");
+    assert.equal(toolbarIcon[16], "icons/16.png");
     await send({ type: "tick" });
     assert.equal(badge, "");
   });
 
-  it("shows a badge even after a late wake with notifications off and clears it for a new session", async () => {
+  it("keeps completion status after a late wake without changing the normal icon", async () => {
     await send({ type: "settings", settings: { notifications: false } });
     await send({ type: "start", minutes: 1 });
     advance(10 * 60000);
     await send({ type: "tick" });
     assert.equal(stored.timer.mode, "idle");
-    assert.equal(badge, "✓");
+    assert.equal(badge, "");
+    assert.equal(toolbarIcon[16], "icons/16.png");
+    assert.equal(toolbarIcon[32], "icons/32.png");
     assert.equal(notifications, 0);
     assert.equal(stored.history[0].focusMs, 60000);
     await send({ type: "start", minutes: 1 });
+    assert.equal(toolbarIcon[16], "icons/running-16.png");
     assert.equal(badge, "");
     await send({ type: "pause" }, true);
     assert.equal(badge, "");
@@ -230,10 +495,17 @@ describe("background orchestration with mocked Chrome APIs", () => {
     badgeTitle = "";
     rules = [];
     notifications = 0;
+    sounds = 0;
+    offscreenOpen = false;
+    failSound = false;
+    failToolbar = false;
+    offscreenCreations = 0;
     latestNotice = undefined;
     clearedNotices = [];
     openTabs = [];
     overlaidTabs = [];
+    overlayFailure = undefined;
+    redirectedTabs = [];
     failWrite = false;
     permitted = true;
     alarms.clear();
@@ -473,6 +745,86 @@ describe("background orchestration with mocked Chrome APIs", () => {
     assert.equal(openTabs[0].url, "https://example.com/watch");
     assert.equal(openTabs[2].url, "https://notexample.com/");
   });
+  it("preserves open tabs when overlay injection fails and still blocks new visits", async () => {
+    await send({
+      type: "settings",
+      settings: { blocking: true, sites: ["example.com"] },
+    });
+    openTabs = [
+      { id: 1, url: "https://example.com/" },
+      { id: 2, url: "https://unrelated.test/" },
+    ] as chrome.tabs.Tab[];
+    overlayFailure = () => {};
+    const result = await send({ type: "start", minutes: 1 });
+    assert.match(result.error!, /Unable to show the focus warning in 1 open tab/);
+    assert.deepEqual(redirectedTabs, []);
+    assert.equal(openTabs[0].url, "https://example.com/");
+    assert.equal(openTabs[1].url, "https://unrelated.test/");
+    assert.equal(rules[0].action.redirect?.extensionPath, "/blocked.html");
+    assert.equal(stored.timer.mode, "focus");
+    advance(65000);
+    await send({ type: "tick" });
+    assert.equal(notifications, 1);
+    assert.equal(sounds, 1);
+  });
+  it("ignores injection failures for tabs that close, navigate away, or reach the deadline", async () => {
+    await send({
+      type: "settings",
+      settings: { blocking: true, sites: ["example.com", "other.test"] },
+    });
+    await send({ type: "start", minutes: 10 });
+    for (const change of [
+      () => {
+        openTabs = [];
+      },
+      () => {
+        openTabs[0].url = "https://unrelated.test/";
+      },
+      () => {
+        openTabs[0].url = "https://other.test/";
+      },
+      () => {
+        advance(11 * 60000);
+      },
+    ]) {
+      openTabs = [{ id: 1, url: "https://example.com/" }] as chrome.tabs.Tab[];
+      overlayFailure = change;
+      const result = await send({ type: "tick" });
+      assert.equal(result.error, undefined);
+      assert.deepEqual(redirectedTabs, []);
+    }
+  });
+  it("leaves discarded tabs alone until they are restored", async () => {
+    await send({
+      type: "settings",
+      settings: { blocking: true, sites: ["example.com"] },
+    });
+    openTabs = [
+      { id: 1, url: "https://example.com/", discarded: true },
+    ] as chrome.tabs.Tab[];
+    overlayFailure = () => {};
+    assert.equal((await send({ type: "start", minutes: 1 })).error, undefined);
+    assert.deepEqual(redirectedTabs, []);
+  });
+  it("does not bypass revoked site access and still delivers completion alerts after blocking failures", async () => {
+    await send({
+      type: "settings",
+      settings: { blocking: true, sites: ["example.com"] },
+    });
+    openTabs = [{ id: 1, url: "https://example.com/" }] as chrome.tabs.Tab[];
+    overlayFailure = () => {
+      permitted = false;
+    };
+    assert.match((await send({ type: "start", minutes: 1 })).error!, /site access/);
+    assert.deepEqual(redirectedTabs, []);
+    permitted = true;
+    overlayFailure = () => {};
+    assert.match((await send({ type: "tick" })).error!, /site access/);
+    advance(65000);
+    assert.equal((await send({ type: "tick" })).error, undefined);
+    assert.equal(notifications, 1);
+    assert.equal(sounds, 1);
+  });
   it("blocks restored tabs and leaves open tabs accessible during breaks and after interruption", async () => {
     await send({
       type: "settings",
@@ -502,12 +854,12 @@ describe("background orchestration with mocked Chrome APIs", () => {
     await send({ type: "tick" });
     assert.deepEqual(overlaidTabs, []);
   });
-  it("accepts interruptions from blocked-site overlays but rejects unrelated content pages", async () => {
+  it("stops auto cycle from blocked-site overlays but rejects unrelated content pages", async () => {
     await send({
       type: "settings",
-      settings: { blocking: true, sites: ["example.com"] },
+      settings: { autoCycle: true, blocking: true, sites: ["example.com"] },
     });
-    await send({ type: "start", minutes: 10 });
+    advance(10000);
     const contentSend = (url: string) =>
       new Promise<{ data?: Data; error?: string }>((respond) =>
         listener(
@@ -520,7 +872,14 @@ describe("background orchestration with mocked Chrome APIs", () => {
     assert.equal(stored.timer.mode, "focus");
     assert.equal((await contentSend("https://sub.example.com/")).error, undefined);
     assert.equal(stored.timer.mode, "idle");
+    await contentSend("https://example.com/another-page");
+    await send({ type: "tick" });
+    assert.equal(stored.timer.mode, "idle");
+    assert.equal(stored.settings.autoCycle, false);
+    assert.equal(rules.length, 0);
+    assert.equal(stored.history.length, 1);
     assert.equal(stored.history[0].outcome, "interrupted");
+    assert.equal(stored.history[0].focusMs, 10000);
   });
   it("releases website blocking at the target without finishing the session, and reapplies it on extension", async () => {
     await send({
@@ -591,8 +950,10 @@ describe("background orchestration with mocked Chrome APIs", () => {
     await send({ type: "start", minutes: 10 });
     const session = stored.timer.session!.id;
     advance(4 * 60000);
-    assert.ok((await send({ type: "selectTask", taskId: coding.id })).error);
-    await send({ type: "selectTask", taskId: coding.id, confirm: true });
+    assert.equal(
+      (await send({ type: "selectTask", taskId: coding.id })).error,
+      undefined,
+    );
     assert.equal(stored.timer.session!.id, session);
     assert.equal(stored.timer.session!.focusMs, 4 * 60000);
     assert.equal(stored.timer.session!.segments[0].taskId, reading.id);

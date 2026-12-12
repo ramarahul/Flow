@@ -86,7 +86,7 @@ SCENES = [
     (5, "FEWER DISTRACTIONS", "Keep distractions\nout of the way.",
      "Block the websites that pull you away.", "blocking"),
     (5, "TIME FOR WHAT MATTERS", "Make time for\neach task.",
-     "Your tasks. Your daily goals.", "tasks"),
+     "Set a daily goal. Return to the timer in one click.", "tasks"),
     (5, "A CLEARER PICTURE", "See your time\nin flow.",
      "Days, weeks, months, and years.", "statistics"),
     (6, "", "Your time.\nYour device.",

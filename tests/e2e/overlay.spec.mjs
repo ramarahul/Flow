@@ -2,7 +2,7 @@ import { test, expect, chromium } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { transformWithOxc } from "vite";
 
-test("locks document and nested scrolling while the warning is open, then restores the page", async () => {
+test("locks document and nested scrolling while the warning is open, then restores the page", async ({}, testInfo) => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({
@@ -12,38 +12,45 @@ test("locks document and nested scrolling while the warning is open, then restor
     await page.route("https://overlay.test/**", (route) =>
       route.fulfill({
         contentType: "text/html",
-        body: `<style>html{overflow-y:scroll}body{margin:0;height:4000px}#feed{position:fixed;left:0;top:0;width:200px;height:500px;overflow:auto}#posts{height:5000px}button{position:fixed;left:10px;top:10px}</style><div id="feed"><div id="posts">A long feed</div></div><button onclick="window.pageClicks++">Page action</button>`,
+        body: `<style>html{overflow-y:scroll}body{margin:0;height:4000px}#feed{position:fixed;left:0;top:0;width:200px;height:500px;overflow:auto}#posts{height:5000px}button{position:fixed;left:10px;top:10px}</style><div id="feed"><div id="posts">A long feed</div></div><button onclick="window.pageClicks++">Page action</button><input aria-label="Draft">`,
       }),
     );
     await page.goto("https://overlay.test/");
+    const draft = page.getByRole("textbox", { name: "Draft" });
+    await draft.fill("Unsaved page input");
     await page.evaluate(() => {
       window.pageClicks = 0;
-      window.scrollTo(0, 250);
-      document.querySelector("#feed").scrollTop = 100;
       document.documentElement.style.setProperty("overflow-y", "scroll", "important");
       const showModal = HTMLDialogElement.prototype.showModal;
       HTMLDialogElement.prototype.showModal = function () {
         window.warning = this;
         return showModal.call(this);
       };
+      // Some pages reposition the document when focus leaves their content.
+      document.addEventListener("focusin", (event) => {
+        if (event.target === window.warning?.getRootNode().host) window.scrollTo(0, 0);
+      });
+      const timerState = (mode) => ({
+        settings: { blocking: true, sites: ["overlay.test"] },
+        timer: {
+          mode,
+          paused: false,
+          anchor: Date.now(),
+          session: { focusMs: 0, targetMs: 600000 },
+        },
+      });
       Object.defineProperty(window, "chrome", {
         configurable: true,
         value: {
           storage: {
-            local: {
-              get: async () => ({
-                flow: {
-                  settings: { blocking: true, sites: ["overlay.test"] },
-                  timer: {
-                    mode: "focus",
-                    paused: false,
-                    anchor: Date.now(),
-                    session: { focusMs: 0, targetMs: 600000 },
-                  },
-                },
-              }),
+            local: { get: async () => ({ flow: timerState("break") }) },
+            onChanged: {
+              addListener(listener) {
+                window.setTimerMode = (mode) =>
+                  listener({ flow: { newValue: timerState(mode) } }, "local");
+              },
+              removeListener() {},
             },
-            onChanged: { addListener() {}, removeListener() {} },
           },
           runtime: { sendMessage: async () => ({}) },
         },
@@ -61,7 +68,26 @@ test("locks document and nested scrolling while the warning is open, then restor
     await page.waitForFunction(() => window.overlayReady);
     const positions = () =>
       page.evaluate(() => [window.scrollY, document.querySelector("#feed").scrollTop]);
+    for (const [top, feedTop] of [
+      [250, 100],
+      [525, 225],
+    ]) {
+      await page.evaluate(
+        ([top, feedTop]) => {
+          window.scrollTo(0, top);
+          document.querySelector("#feed").scrollTop = feedTop;
+          window.setTimerMode("focus");
+        },
+        [top, feedTop],
+      );
+      expect(await positions()).toEqual([top, feedTop]);
+      expect(await page.evaluate(() => window.warning.open)).toBe(true);
+      await page.evaluate(() => window.setTimerMode("break"));
+      expect(await positions()).toEqual([top, feedTop]);
+      await expect(draft).toHaveValue("Unsaved page input");
+    }
     const original = await positions();
+    await page.evaluate(() => window.setTimerMode("focus"));
     await page.mouse.move(50, 100);
     await page.mouse.wheel(0, 600);
     await page.keyboard.press("PageDown");
@@ -77,6 +103,15 @@ test("locks document and nested scrolling while the warning is open, then restor
     expect(await positions()).toEqual(original);
     expect(await page.evaluate(() => window.pageClicks)).toBe(0);
     expect(await page.evaluate(() => window.warning.open)).toBe(true);
+    expect(
+      await page.evaluate(() => window.warning.getBoundingClientRect().width),
+    ).toBeLessThanOrEqual(300);
+    await page.screenshot({ path: testInfo.outputPath("overlay-light.png") });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect
+      .poll(() => page.evaluate(() => getComputedStyle(window.warning).backgroundColor))
+      .toBe("rgb(69, 54, 87)");
+    await page.screenshot({ path: testInfo.outputPath("overlay-dark.png") });
     // Check cancellation directly as well as native wheel behavior.
     expect(
       await page.evaluate(() =>
@@ -95,8 +130,8 @@ test("locks document and nested scrolling while the warning is open, then restor
         ),
       ),
     ).toBe(false);
-    await page.setViewportSize({ width: 300, height: 320 });
-    await page.mouse.move(150, 160);
+    await page.setViewportSize({ width: 300, height: 240 });
+    await page.mouse.move(150, 120);
     await page.mouse.wheel(0, 600);
     await expect
       .poll(() => page.evaluate(() => window.warning.scrollTop))
@@ -108,6 +143,8 @@ test("locks document and nested scrolling while the warning is open, then restor
     });
     await page.mouse.click(button.x, button.y);
     await expect.poll(() => page.evaluate(() => window.warning.open)).toBe(false);
+    await expect(draft).toHaveValue("Unsaved page input");
+    expect(await positions()).toEqual(original);
     expect(
       await page.evaluate(() => [
         document.documentElement.style.getPropertyValue("overflow-y"),

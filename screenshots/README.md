@@ -13,8 +13,10 @@ Use the five numbered screenshots in filename order. Do not upload the promo
 tiles in the screenshot field.
 
 The screenshots capture the actual built extension at twice its display
-resolution before composing the final images. Task names and history use
-illustrative local data in a disposable browser profile. No real user data,
+resolution, then render the layout at the final PNG size. The timer slides
+show a session without a daily goal, and the Tasks slide shows sample goals.
+Task names and history use illustrative local data in a disposable browser profile.
+No real user data,
 account credentials, or public publishing operations are involved.
 
 To refresh these images after UI changes:

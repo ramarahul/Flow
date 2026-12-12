@@ -107,7 +107,7 @@ export function SessionActions({ data, now, busy, send }: Props) {
           disabled={busy}
           onClick={() => void send({ type: "skip" })}
         >
-          End break
+          {t.openingBreak ? "Start focus now" : "End break"}
         </button>
       )}
     </section>

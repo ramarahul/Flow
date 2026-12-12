@@ -1,3 +1,4 @@
+import { playCompletionSound } from "./audio.js";
 import {
   defaults,
   migrate,
@@ -16,8 +17,12 @@ async function dismissNotification(id: string) {
   await chrome.notifications.clear(id);
   await chrome.alarms.clear(notificationAlarmPrefix + id);
 }
-function notificationId(d: Data, isBreak = false): string {
-  return `flow-${d.timer.session?.id}-${isBreak ? "break" : "focus"}-${isBreak ? d.timer.breakTargetMs : d.timer.session?.targetMs}`;
+function notificationId(
+  d: Data,
+  kind: "focus" | "break" | "break-start" = "focus",
+): string {
+  const target = kind === "focus" ? d.timer.session?.targetMs : d.timer.breakTargetMs;
+  return `flow-${d.timer.session?.id}-${kind}-${target}`;
 }
 async function read(): Promise<Data> {
   const stored = await chrome.storage.local.get("flow");
@@ -61,24 +66,32 @@ async function sync(d: Data) {
     removeRuleIds: current.map((r) => r.id),
     addRules: rules,
   });
-  if (permitted) await blockOpenTabs(d);
+  try {
+    await syncToolbar(d);
+  } catch (error) {
+    console.warn("Toolbar status unavailable", error);
+  }
+  return permitted;
+}
+async function syncToolbar(d: Data) {
+  const t = d.timer;
   const { flowCompletion } = await chrome.storage.local.get("flowCompletion");
   const completed = flowCompletion === true;
+  const running =
+    t.mode === "focus" && !!t.session && !t.paused && t.completedAt === undefined;
   await chrome.action.setBadgeText({
-    text: completed
-      ? "✓"
-      : t.mode === "break"
-        ? "II"
-        : t.mode === "focus"
-          ? t.paused
-            ? "II"
-            : remaining(t, Date.now()) <= 0
-              ? "+"
-              : ""
-          : "",
+    text: running || completed ? "" : t.mode === "break" || t.paused ? "II" : "",
+  });
+  await chrome.action.setIcon({
+    path: running
+      ? { 16: "icons/running-16.png", 32: "icons/running-32.png" }
+      : { 16: "icons/16.png", 32: "icons/32.png" },
   });
   await chrome.action.setBadgeBackgroundColor({ color: "#8060b9" });
-  await chrome.action.setTitle({ title: completed ? "Flow: Focus complete" : "Flow" });
+  await chrome.action.setBadgeTextColor({ color: "#ffffff" });
+  await chrome.action.setTitle({
+    title: running ? "Flow: Focus running" : completed ? "Flow: Focus complete" : "Flow",
+  });
 }
 async function run(
   action: Action,
@@ -88,13 +101,32 @@ async function run(
   popupOpened = false,
 ) {
   const original = await read();
+  if (action.type === "testSound") {
+    await playCompletionSound();
+    return original;
+  }
   const now = Date.now();
-  const ticked = reduce(original, { type: "tick" }, now);
-  const caught = reduce(ticked, { type: "completeTarget" }, now);
+  const targetJustReached =
+    (original.timer.mode === "focus" || original.timer.mode === "break") &&
+    !original.timer.paused &&
+    !original.timer.notified &&
+    remaining(original.timer, now) <= 0;
+  const beforeTick =
+    original.settings.autoCycle &&
+    action.type === "settings" &&
+    action.settings.autoCycle === false
+      ? reduce(original, { type: "settings", settings: { autoCycle: false } }, now)
+      : original;
+  const caught = reduce(
+    reduce(beforeTick, { type: "completeTarget" }, now),
+    { type: "tick" },
+    now,
+  );
   let completed =
     (await chrome.storage.local.get("flowCompletion")).flowCompletion === true;
   if (
     original.timer.mode === "focus" &&
+    !original.timer.notified &&
     !original.timer.paused &&
     original.timer.completedAt === undefined &&
     remaining(original.timer, now) <= 0
@@ -103,20 +135,20 @@ async function run(
   const breakFinished =
     original.timer.mode === "break" &&
     !original.timer.paused &&
-    remaining(original.timer, now) <= 0 &&
-    action.type === "tick";
-  // Check inside the same queue as mutations: old or repeated notification clicks
-  // must never extend a different session or a newly extended countdown.
-  if (
-    expectedNotification &&
-    (caught.timer.mode !== "focus" ||
+    remaining(original.timer, now) <= 0;
+  // Validate notification actions against the current phase inside the queue.
+  if (expectedNotification) {
+    const activeBreak = action.type === "skip";
+    const matchesPhase = activeBreak
+      ? caught.timer.mode === "break" && remaining(caught.timer, now) > 0
+      : caught.timer.mode === "focus" && remaining(caught.timer, now) <= 0;
+    if (
+      !matchesPhase ||
       caught.timer.paused ||
-      remaining(caught.timer, now) > 0 ||
-      notificationId(caught) !== expectedNotification)
-  ) {
-    await chrome.storage.local.set({ flow: caught, flowCompletion: completed });
-    await sync(caught);
-    return caught;
+      notificationId(caught, activeBreak ? "break-start" : "focus") !==
+        expectedNotification
+    )
+      action = { type: "tick" };
   }
   authorize(
     caught,
@@ -124,9 +156,33 @@ async function run(
     now,
     fromBlockedPage || (!!sourceUrl && shouldBlock(caught, sourceUrl)),
   );
-  const next = reduce(caught, action, now, crypto.randomUUID());
+  const id = crypto.randomUUID();
+  let next = reduce(caught, action, now, id);
+  if (action.type === "pause" && caught.timer.mode === "focus" && next.settings.autoCycle)
+    next = reduce(next, { type: "settings", settings: { autoCycle: false } }, now);
+  if (next.settings.autoCycle && next.timer.mode === "idle")
+    next = reduce(
+      next,
+      {
+        type: "start",
+        minutes: next.settings.focus,
+        withBreak: original.timer.mode === "idle" && next.settings.startWithBreak,
+      },
+      now,
+      id,
+    );
+  else if (action.type === "settings" && action.settings.autoCycle === true)
+    next = reduce(next, { type: "completeTarget" }, now);
+  const automaticBreak =
+    original.timer.mode === "focus" &&
+    next.timer.mode === "break" &&
+    next.settings.autoCycle;
+  const automaticFocus = breakFinished && next.timer.mode === "focus";
   if (
     popupOpened ||
+    automaticBreak ||
+    automaticFocus ||
+    next.timer.openingBreak ||
     [
       "start",
       "repeat",
@@ -141,39 +197,62 @@ async function run(
     completed = false;
   // Persist the notification marker before invoking external effects: no duplicate alerts after wake/restart.
   await chrome.storage.local.set({ flow: next, flowCompletion: completed });
-  await sync(next);
-  if (original.timer.mode === "focus" && next.timer.mode === "idle")
+  const canBlockSites = await sync(next);
+  if (original.timer.mode === "focus" && (next.timer.mode === "idle" || automaticBreak))
     await dismissNotification(notificationId(original));
+  if (original.timer.mode === "break" && next.timer.mode !== "break")
+    await dismissNotification(notificationId(original, "break-start"));
+  if (targetJustReached && next.settings.sound) {
+    try {
+      await playCompletionSound();
+    } catch (error) {
+      console.warn("Completion sound unavailable", error);
+    }
+  }
   if (
     (breakFinished ||
+      (automaticBreak && targetJustReached) ||
       (!original.timer.notified && caught.timer.notified && next.timer.notified)) &&
     next.settings.notifications
   ) {
     const isBreak = breakFinished;
     try {
-      const id = notificationId(isBreak ? original : caught, isBreak);
+      const id = isBreak
+        ? notificationId(original, "break")
+        : automaticBreak
+          ? notificationId(next, "break-start")
+          : notificationId(caught);
       await chrome.alarms.create(notificationAlarmPrefix + id, {
-        when: Date.now() + notificationLifetime,
+        when: automaticBreak
+          ? now + remaining(next.timer, now)
+          : Date.now() + notificationLifetime,
       });
       await chrome.notifications.create(id, {
         type: "basic",
         iconUrl: "icons/128.png",
         title: isBreak ? "Break complete" : "Focus complete",
         message: isBreak
-          ? "Your focus time is saved. Open Flow when you are ready to start again."
-          : "Time well spent. Take a break or repeat within 30 seconds. Otherwise, Flow saves your session and returns home.",
-        silent: !next.settings.sound,
+          ? automaticFocus
+            ? "Your next focus timer has started."
+            : "Your focus time is saved. Open Flow when you are ready to start again."
+          : automaticBreak
+            ? "Your break has started."
+            : caught.timer.keepCounting
+              ? "Target reached. Your focus keeps counting until you take a break or end the session."
+              : "Time well spent. Take a break or repeat within 30 seconds. Otherwise, Flow saves your session and returns home.",
+        silent: true,
         requireInteraction: false,
-        ...(!isBreak
-          ? {
-              buttons: [{ title: "Take a break" }, { title: "Repeat session" }],
-            }
-          : {}),
+        ...(automaticBreak
+          ? { buttons: [{ title: "End break" }] }
+          : isBreak
+            ? {}
+            : { buttons: [{ title: "Take a break" }, { title: "Repeat session" }] }),
       });
     } catch (error) {
       console.warn("Notification unavailable", error);
     }
   }
+  if (canBlockSites) await blockOpenTabs(next);
   return next;
 }
 function enqueue(
@@ -190,8 +269,13 @@ function enqueue(
   return result;
 }
 chrome.notifications.onButtonClicked.addListener((id, index) => {
-  if (index !== 0 && index !== 1) return;
-  void enqueue({ type: index === 0 ? "takeBreak" : "repeat" }, false, id)
+  const breakStarted = /-break-start-\d+$/.test(id);
+  if (index !== 0 && (breakStarted || index !== 1)) return;
+  void enqueue(
+    { type: breakStarted ? "skip" : index === 0 ? "takeBreak" : "repeat" },
+    false,
+    id,
+  )
     .then(() => dismissNotification(id))
     .catch(() => {
       /* Keep the notification available when persistence fails. */
@@ -242,7 +326,7 @@ chrome.tabs.onUpdated.addListener((id, change) => {
   if (change.status !== "complete" && (!change.url || !/^https?:\/\//.test(change.url)))
     return;
   // Restored tabs can finish loading after the startup event. Share the command
-  // queue so this check cannot redirect a tab after a break/finish has begun.
+  // queue so this check cannot install an overlay after a break/finish has begun.
   const result = queue.then(async () => {
     const data = await read();
     if (

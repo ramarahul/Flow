@@ -1,4 +1,7 @@
-# Request the repository owner's review for release/security-sensitive changes.
+# Request the owner's review for feature policy, release, and security changes.
+/AGENTS.md @ramarahul
+/CONTRIBUTING.md @ramarahul
+/FEATURES.md @ramarahul
 /.github/ @ramarahul
 /scripts/ @ramarahul
 /public/manifest.json @ramarahul
