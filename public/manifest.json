@@ -4,13 +4,7 @@
   "version": "1.2.2",
   "description": "Stay in your flow. Seamless focus sessions, manual breaks, and private local statistics.",
   "minimum_chrome_version": "120",
-  "permissions": [
-    "storage",
-    "alarms",
-    "notifications",
-    "scripting",
-    "declarativeNetRequestWithHostAccess"
-  ],
+  "permissions": ["storage", "alarms", "notifications", "offscreen", "scripting"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "background.js",
@@ -30,12 +24,6 @@
     "48": "icons/48.png",
     "128": "icons/128.png"
   },
-  "web_accessible_resources": [
-    {
-      "resources": ["blocked.html", "blocked.js", "assets/*"],
-      "matches": ["http://*/*", "https://*/*"]
-    }
-  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
   }

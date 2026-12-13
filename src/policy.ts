@@ -7,7 +7,7 @@ export function authorize(
   data: Data,
   action: Action,
   now: number,
-  fromBlockedPage: boolean,
+  fromBlockedSite: boolean,
 ) {
   const t = data.timer;
   if (t.mode !== "idle") {
@@ -28,7 +28,7 @@ export function authorize(
   if (t.mode === "focus") {
     if (action.type === "extend" && !targetReached(t, now))
       throw new Error("Extend your session after reaching the current target.");
-    if (action.type === "pause" && !fromBlockedPage)
+    if (action.type === "pause" && !fromBlockedSite)
       throw new Error("Pause focus from a blocked website page.");
     if (
       (action.type === "break" ||

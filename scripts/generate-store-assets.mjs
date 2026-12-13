@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { chromium, expect } from "@playwright/test";
+import { prepareOverlayTestBuild } from "./overlay-test-build.mjs";
 
 // Capture the real built extension in a disposable profile, never a user's data.
 const output = resolve("screenshots");
@@ -10,7 +11,8 @@ const captures = resolve(".output/store-captures");
 await mkdir(output, { recursive: true });
 await mkdir(captures, { recursive: true });
 const profile = await mkdtemp(join(tmpdir(), "flow-store-"));
-const context = await chromium.launchPersistentContext(profile, {
+const extensionPath = await prepareOverlayTestBuild(profile);
+const context = await chromium.launchPersistentContext(join(profile, "browser"), {
   channel: "chromium",
   headless: true,
   viewport: { width: 300, height: 650 },
@@ -18,13 +20,15 @@ const context = await chromium.launchPersistentContext(profile, {
   colorScheme: "light",
   reducedMotion: "reduce",
   args: [
-    `--disable-extensions-except=${resolve("dist")}`,
-    `--load-extension=${resolve("dist")}`,
+    "--disable-lcd-text",
+    `--disable-extensions-except=${extensionPath}`,
+    `--load-extension=${extensionPath}`,
   ],
 });
 
 const pngData = (bytes) => `data:image/png;base64,${bytes.toString("base64")}`;
 const now = Date.now();
+let compositor;
 try {
   const worker =
     context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
@@ -40,6 +44,8 @@ try {
     theme: "light",
     liquidEffect: false,
     notifications: false,
+    blocking: true,
+    sites: ["focus-preview.test"],
   };
   data.tasks = [
     { id: "writing", name: "Writing", archived: false },
@@ -52,7 +58,8 @@ try {
     weekdays: [0, 1, 2, 3, 4, 5, 6],
     enabled: true,
   }));
-  data.selectedTaskId = "writing";
+  // The timer slides demonstrate the session countdown. The Tasks slide shows daily goals.
+  data.selectedTaskId = null;
   // Illustrative local records, not real user activity.
   data.history = [];
   for (let day = 6; day >= 0; day--) {
@@ -87,8 +94,10 @@ try {
     await page.getByRole("button", { name: "Start 10 minute timer" }).waitFor();
   };
   const navigate = async (name) => {
-    await page.getByText("Menu", { exact: true }).click();
+    const trigger = page.locator('.app-menu summary[aria-label="Menu"]');
+    await trigger.click();
     await page.getByRole("button", { name, exact: true }).click();
+    await trigger.click();
   };
   const capture = async (name, selector = "main") => {
     await page.mouse.move(299, 649);
@@ -98,32 +107,48 @@ try {
     return bytes;
   };
   await seed();
+  await expect(page.locator(".timer-orbit")).not.toHaveClass(/has-goal/);
   const home = await capture("home");
   await navigate("Tasks");
+  await expect(page.getByRole("heading", { name: "Your Tasks" })).toBeVisible();
   const tasks = await capture("tasks");
   await navigate("Statistics");
+  await expect(page.getByRole("heading", { name: "Your Focus" })).toBeVisible();
   const stats = await capture("statistics");
   await navigate("Timer");
-  await page.getByRole("button", { name: "Start 10 minute timer" }).click();
+  await page.getByRole("button", { name: "Start 10 minute timer" }).waitFor();
+  const started = await page.evaluate(() =>
+    chrome.runtime.sendMessage({ action: { type: "start", minutes: 10 } }),
+  );
+  assert.equal(started.data?.timer.mode, "focus", started.error);
+  const countdown = page.getByRole("timer", { name: "Focus time remaining" });
+  await expect(countdown).toBeVisible();
   await worker.evaluate(async () => {
     const { flow } = await chrome.storage.local.get("flow");
     flow.timer.anchor -= 148000;
     flow.timer.session.startedAt -= 148000;
     await chrome.storage.local.set({ flow });
   });
-  await expect(page.getByRole("timer")).toHaveText(/07:[0-5]\d/);
-  await expect(page.locator(".timer-caption")).toContainText(/02:[0-5]\d focused/);
+  await expect(countdown).toHaveText(/07:[0-5]\d/);
+  await expect(page.locator(".timer-orbit")).not.toHaveClass(/has-goal/);
   const focus = await capture("focus");
-  await page.setViewportSize({ width: 700, height: 700 });
-  await page.goto(`chrome-extension://${id}/blocked.html`);
-  await page.getByRole("button", { name: "End session and save partial time" }).waitFor();
-  const blocked = await capture("blocking", ".blocked");
+  await expect(countdown).toHaveText(/07:[0-5]\d/);
+  const website = await context.newPage();
+  await website.setViewportSize({ width: 520, height: 400 });
+  await website.route("https://focus-preview.test/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<h1>Example website</h1>" }),
+  );
+  await website.goto("https://focus-preview.test/");
+  await website.locator("[data-flow-focus-overlay]").waitFor({ state: "attached" });
+  const blocked = await website.screenshot({ animations: "disabled" });
+  await writeFile(join(captures, "blocking.png"), blocked);
   // End the temporary session before disposing of the profile.
   data.timer = idle;
   await worker.evaluate(async (flow) => chrome.storage.local.set({ flow }), data);
 
-  const render = await context.newPage();
-  const style = `*{box-sizing:border-box}body{margin:0;background:#fffefa;color:#3b2e56;font-family:'Segoe UI',Arial,sans-serif}.canvas{position:relative;width:1280px;height:800px;overflow:hidden;background:linear-gradient(115deg,#fffefa 48%,#eee7fa 48%)}.copy{position:absolute;left:80px;top:80px;width:480px}.brand{font-size:42px;font-weight:700;letter-spacing:-2px}.brand b{color:#7052b5}.eyebrow{margin-top:100px;font-size:14px;letter-spacing:3px;text-transform:uppercase;color:#7052b5;font-weight:600}h1{font-size:62px;line-height:1.07;letter-spacing:-2.6px;font-weight:600;margin:24px 0}p{font-size:22px;line-height:1.5;color:#65587d;max-width:430px;margin:0}.number{position:absolute;left:80px;bottom:52px;font-size:13px;letter-spacing:2px;color:#65587d}.product{position:absolute;left:682px;top:65px;width:480px;height:670px;display:flex;align-items:center;justify-content:center}.product img{display:block;max-width:100%;max-height:100%;object-fit:contain;border-radius:24px;box-shadow:0 18px 55px #49375f20}.foot{position:absolute;left:80px;bottom:80px;font-size:14px;color:#65587d}`;
+  compositor = await chromium.launch({ headless: true, args: ["--disable-lcd-text"] });
+  const render = await compositor.newPage({ deviceScaleFactor: 1 });
+  const style = `*{box-sizing:border-box}body{margin:0;background:#fffefa;color:#3b2e56;font-family:'Segoe UI',Arial,sans-serif}.canvas{position:relative;width:1280px;height:800px;overflow:hidden;background:linear-gradient(115deg,#fffefa 48%,#eee7fa 48%)}.copy{position:absolute;left:80px;top:80px;width:480px}.brand{font-size:42px;font-weight:700;letter-spacing:-2px}.brand b{color:#7052b5}.eyebrow{margin-top:100px;font-size:14px;letter-spacing:3px;text-transform:uppercase;color:#7052b5;font-weight:600}h1{font-size:62px;line-height:1.07;letter-spacing:-2.6px;font-weight:600;margin:24px 0}p{font-size:22px;line-height:1.5;color:#65587d;max-width:430px;margin:0}.number{position:absolute;left:80px;bottom:52px;font-size:13px;letter-spacing:2px;color:#65587d}.product{position:absolute;left:620px;top:60px;width:600px;height:680px;display:flex;align-items:center;justify-content:center}.product img{display:block;max-width:100%;max-height:100%;object-fit:contain;border-radius:24px;box-shadow:0 18px 55px #49375f20}`;
   const slides = [
     [
       "01-start-timer",
@@ -143,7 +168,7 @@ try {
       "03-tasks-and-daily-goals",
       "Time for what matters",
       "A little time.<br>For each task.",
-      "Choose what to work on.<br>Set daily goals that fit your week.",
+      "Choose a task, set a daily goal, and get back to the timer in one click.",
       tasks,
     ],
     [
@@ -189,29 +214,25 @@ ${small ? "" : `<image href="${pngData(home)}" x="940" y="65" width="370" height
 </g></svg>`;
   };
   // Promo art is editable vector typography; PNG exports are the upload files.
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const promo = await browser.newPage({ deviceScaleFactor: 1 });
-    for (const [name, width, height, small] of [
-      ["flow-small-promo-440x280", 440, 280, true],
-      ["flow-marquee-promo-1400x560", 1400, 560, false],
-    ]) {
-      const source = svg(width, height, small);
-      await writeFile(join(output, `${name}.svg`), source);
-      await promo.setViewportSize({ width, height });
-      await promo.setContent(
-        `<style>body{margin:0;background:#fffefa}svg{display:block}</style>${source}`,
-      );
-      await promo.screenshot({ path: join(output, `${name}.png`) });
-      await verifyPng(join(output, `${name}.png`), width, height);
-    }
-  } finally {
-    await browser.close();
+  const promo = render;
+  for (const [name, width, height, small] of [
+    ["flow-small-promo-440x280", 440, 280, true],
+    ["flow-marquee-promo-1400x560", 1400, 560, false],
+  ]) {
+    const source = svg(width, height, small);
+    await writeFile(join(output, `${name}.svg`), source);
+    await promo.setViewportSize({ width, height });
+    await promo.setContent(
+      `<style>body{margin:0;background:#fffefa}svg{display:block}</style>${source}`,
+    );
+    await promo.screenshot({ path: join(output, `${name}.png`) });
+    await verifyPng(join(output, `${name}.png`), width, height);
   }
   console.log(
     "Created 5 screenshots and 2 promo tiles, with editable promo SVG sources.",
   );
 } finally {
+  await compositor?.close();
   await context.close();
   assert.equal(dirname(resolve(profile)), resolve(tmpdir()));
   assert(basename(profile).startsWith("flow-store-"));
