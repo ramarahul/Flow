@@ -10,6 +10,9 @@ export async function installFocusOverlay() {
   let dialog: HTMLDialogElement | null = null;
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   let releaseScrollLock: (() => void) | undefined;
+  const pausePlayback = (event: Event) => {
+    if (event.target instanceof HTMLMediaElement) event.target.pause();
+  };
   type OverlayData = {
     timer: {
       mode: string;
@@ -21,6 +24,7 @@ export async function installFocusOverlay() {
   };
   let latest: OverlayData | undefined;
   const hide = () => {
+    document.removeEventListener("play", pausePlayback, true);
     dialog?.close();
     host?.remove();
     releaseScrollLock?.();
@@ -30,9 +34,27 @@ export async function installFocusOverlay() {
   };
   const lockPage = () => {
     const { scrollX: left, scrollY: top } = window;
+    const scrolledElements: {
+      element: Element;
+      scrollLeft: number;
+      scrollTop: number;
+    }[] = [];
+    for (const element of document.querySelectorAll("*")) {
+      if (element === document.scrollingElement) continue;
+      const { scrollLeft, scrollTop } = element;
+      if (scrollLeft || scrollTop)
+        scrolledElements.push({ element, scrollLeft, scrollTop });
+    }
     const restorePosition = () => {
       if (window.scrollX !== left || window.scrollY !== top)
         window.scrollTo({ left, top, behavior: "instant" });
+      for (const { element, scrollLeft, scrollTop } of scrolledElements) {
+        if (
+          element.isConnected &&
+          (element.scrollLeft !== scrollLeft || element.scrollTop !== scrollTop)
+        )
+          element.scrollTo({ left: scrollLeft, top: scrollTop, behavior: "instant" });
+      }
     };
     const saved: {
       style: CSSStyleDeclaration;
@@ -129,6 +151,7 @@ export async function installFocusOverlay() {
       return;
     }
     host = document.createElement("div");
+    host.dataset.flowFocusOverlay = "";
     const shadow = host.attachShadow({ mode: "closed" });
     const style = new CSSStyleSheet();
     style.replaceSync(
@@ -162,8 +185,7 @@ export async function installFocusOverlay() {
         box-shadow: none
       }
       dialog::backdrop {
-        /* Opacity only: keep the website sharp and avoid visual distortion. */
-        background: rgba(0,0,0,.45)
+        background: #fffefa
       }
       h1 {
         font-size: 24px;
@@ -212,12 +234,14 @@ export async function installFocusOverlay() {
         --line: #5a496f; --action: #68465b; --action-ink: #fff1e8;
         --danger: #ffc4b7; color-scheme: dark;
       }
+      dialog[data-theme="dark"]::backdrop { background: #30253d }
       @media (prefers-color-scheme: dark) {
         dialog:not([data-theme="light"]) {
           --panel: #453657; --ink: #f7efff; --muted: #d2c2e6;
           --line: #5a496f; --action: #68465b; --action-ink: #fff1e8;
           --danger: #ffc4b7; color-scheme: dark;
         }
+        dialog:not([data-theme="light"])::backdrop { background: #30253d }
       }
     `,
     );
@@ -260,11 +284,20 @@ export async function installFocusOverlay() {
     dialog.append(brand, title, copy, note, end, error);
     shadow.adoptedStyleSheets = [style];
     shadow.append(dialog);
-    document.documentElement.append(host);
     const restorePosition = lockPage();
+    document.documentElement.append(host);
     dialog.showModal();
+    document.addEventListener("play", pausePlayback, true);
+    for (const media of document.querySelectorAll<HTMLMediaElement>("video, audio")) {
+      if (!media.paused) media.pause();
+    }
     title.focus({ preventScroll: true });
     restorePosition();
+    const openedDialog = dialog;
+    // Page focus handlers can reset the feed in the next animation frame.
+    window.requestAnimationFrame(() => {
+      if (dialog === openedDialog) restorePosition();
+    });
   };
   const listener = (
     changes: { [key: string]: chrome.storage.StorageChange },
@@ -280,6 +313,10 @@ export async function installFocusOverlay() {
   document.addEventListener("visibilitychange", refresh);
   window.addEventListener("pageshow", refresh);
   try {
+    if (!document.documentElement)
+      await new Promise<void>((resolve) => {
+        document.addEventListener("DOMContentLoaded", () => resolve(), { once: true });
+      });
     const value = await chrome.storage.local.get<{ flow?: OverlayData }>("flow");
     if (value.flow) update(value.flow);
   } catch (error) {

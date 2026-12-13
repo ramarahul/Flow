@@ -314,20 +314,21 @@ an ever-growing list or introduce competing chart colors.
 
 ### Website blocking overlay
 
-Use a neutral opacity-only backdrop (`rgba(0,0,0,.45)`) and a solid surface panel
-matching `--surface`, with the existing text and border colors. Keep the underlying
-website sharp. No backdrop filters, blur, foggy shadows, movement, or fades. The
+Use an opaque backdrop and a solid surface panel with the existing light and dark
+text and border colors. Cover the site content and preserve the current URL. The
 modal must lock document scrolling and intercept wheel/touch gestures outside the
 warning, including gestures over nested feeds. Contain scrolling inside the
 warning on small screens; stop page keyboard handlers while it is open. Restore
 the page's original inline scroll styles and remove input guards when it closes.
-Keep the reader's scroll position when focus resumes after a break.
+Pause audio and video in the page when the warning opens and stop playback
+attempts while it is open. Let users resume playback manually after it closes.
+Preserve document and nested-feed scroll positions when the warning opens or
+closes, including when focus resumes after a break.
 Closed, navigated-away, and discarded tabs must not fail the timer command.
 If a still-blocked open page rejects the overlay, preserve the page and surface
-a blocking error with the underlying cause for local diagnostics. Use the
-blocking page for new matching navigations during focus.
-The blocking page uses a compact centered panel with 28px headings. The overlay
-uses a maximum 300px panel, 20px padding, and the same light/dark roles, including
+a blocking error with the underlying cause for local diagnostics. Use the same
+overlay for new matching navigations during focus. Use a maximum 300px panel,
+20px padding, and the same light/dark roles, including
 changes to the saved theme while visible. This requires no additional extension
 permissions. The overlay's isolated stylesheet uses literal matching colors because Chrome injects
 the function without the popup stylesheet. Preserve modal blocking, keyboard

@@ -39,39 +39,11 @@ async function sync(d: Data) {
     await chrome.alarms.create("flow-target", {
       when: Date.now() + Math.max(1, remaining(t, Date.now())),
     });
-  const permitted = await chrome.permissions.contains({
-    origins: ["http://*/*", "https://*/*"],
-  });
-  const rules: chrome.declarativeNetRequest.Rule[] =
-    permitted &&
-    d.settings.blocking &&
-    t.mode === "focus" &&
-    !t.paused &&
-    remaining(t, Date.now()) > 0
-      ? d.settings.sites.map((host, i) => ({
-          id: i + 1,
-          priority: 1,
-          action: {
-            type: chrome.declarativeNetRequest.RuleActionType.REDIRECT,
-            redirect: { extensionPath: "/blocked.html" },
-          },
-          condition: {
-            requestDomains: [host],
-            resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-          },
-        }))
-      : [];
-  const current = await chrome.declarativeNetRequest.getDynamicRules();
-  await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: current.map((r) => r.id),
-    addRules: rules,
-  });
   try {
     await syncToolbar(d);
   } catch (error) {
     console.warn("Toolbar status unavailable", error);
   }
-  return permitted;
 }
 async function syncToolbar(d: Data) {
   const t = d.timer;
@@ -95,7 +67,6 @@ async function syncToolbar(d: Data) {
 }
 async function run(
   action: Action,
-  fromBlockedPage: boolean,
   expectedNotification?: string,
   sourceUrl?: string,
   popupOpened = false,
@@ -150,12 +121,7 @@ async function run(
     )
       action = { type: "tick" };
   }
-  authorize(
-    caught,
-    action,
-    now,
-    fromBlockedPage || (!!sourceUrl && shouldBlock(caught, sourceUrl)),
-  );
+  authorize(caught, action, now, shouldBlock(caught, sourceUrl));
   const id = crypto.randomUUID();
   let next = reduce(caught, action, now, id);
   if (action.type === "pause" && caught.timer.mode === "focus" && next.settings.autoCycle)
@@ -197,7 +163,7 @@ async function run(
     completed = false;
   // Persist the notification marker before invoking external effects: no duplicate alerts after wake/restart.
   await chrome.storage.local.set({ flow: next, flowCompletion: completed });
-  const canBlockSites = await sync(next);
+  await sync(next);
   if (original.timer.mode === "focus" && (next.timer.mode === "idle" || automaticBreak))
     await dismissNotification(notificationId(original));
   if (original.timer.mode === "break" && next.timer.mode !== "break")
@@ -252,18 +218,17 @@ async function run(
       console.warn("Notification unavailable", error);
     }
   }
-  if (canBlockSites) await blockOpenTabs(next);
+  if (await hasWebsiteAccess()) await blockOpenTabs(next);
   return next;
 }
 function enqueue(
   action: Action,
-  fromBlockedPage = false,
   expectedNotification?: string,
   sourceUrl?: string,
   popupOpened = false,
 ) {
   const result = queue.then(() =>
-    run(action, fromBlockedPage, expectedNotification, sourceUrl, popupOpened),
+    run(action, expectedNotification, sourceUrl, popupOpened),
   );
   queue = result.catch((error) => console.error("Flow operation failed", error));
   return result;
@@ -271,11 +236,7 @@ function enqueue(
 chrome.notifications.onButtonClicked.addListener((id, index) => {
   const breakStarted = /-break-start-\d+$/.test(id);
   if (index !== 0 && (breakStarted || index !== 1)) return;
-  void enqueue(
-    { type: breakStarted ? "skip" : index === 0 ? "takeBreak" : "repeat" },
-    false,
-    id,
-  )
+  void enqueue({ type: breakStarted ? "skip" : index === 0 ? "takeBreak" : "repeat" }, id)
     .then(() => dismissNotification(id))
     .catch(() => {
       /* Keep the notification available when persistence fails. */
@@ -283,10 +244,8 @@ chrome.notifications.onButtonClicked.addListener((id, index) => {
 });
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || !message?.action) return;
-  const fromBlockedPage = sender.url === chrome.runtime.getURL("blocked.html");
   enqueue(
     message.action,
-    fromBlockedPage,
     undefined,
     sender.tab ? sender.url : undefined,
     message.popupOpened === true && sender.url === chrome.runtime.getURL("index.html"),
@@ -322,19 +281,17 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 chrome.permissions.onRemoved.addListener(() => void enqueue({ type: "tick" }));
+function hasWebsiteAccess() {
+  return chrome.permissions.contains({ origins: ["http://*/*", "https://*/*"] });
+}
 chrome.tabs.onUpdated.addListener((id, change) => {
   if (change.status !== "complete" && (!change.url || !/^https?:\/\//.test(change.url)))
     return;
-  // Restored tabs can finish loading after the startup event. Share the command
+  // New and restored tabs can finish loading after the focus command. Share the command
   // queue so this check cannot install an overlay after a break/finish has begun.
   const result = queue.then(async () => {
     const data = await read();
-    if (
-      await chrome.permissions.contains({
-        origins: ["http://*/*", "https://*/*"],
-      })
-    )
-      await blockOpenTab(data, id);
+    if (await hasWebsiteAccess()) await blockOpenTab(data, id);
   });
   queue = result.catch((error) => console.warn("Open-tab blocking failed", error));
 });

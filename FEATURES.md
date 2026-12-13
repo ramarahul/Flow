@@ -82,15 +82,19 @@ subdomains.
 ### F-012 Keep open pages intact
 
 Flow uses an in-page warning on matching open tabs
-and temporarily locks scrolling and interaction. When the warning closes, the
-original page and its scroll position are preserved. If the warning cannot
+and temporarily locks scrolling and interaction. It pauses audio and video in
+the page while the warning is open. When the warning closes, playback stays
+paused and can be started manually. The original page and its scroll position
+are preserved. If the warning cannot
 load, Flow leaves the page open and reports the error.
 
 ### F-013 Block new visits during focus
 
-New visits to listed sites show Flow’s
-blocking page. Blocking ends at the focus target, including when overtime is
+New visits to listed sites show the same opaque in-page overlay, preserving the
+website URL. Blocking ends at the focus target, including when overtime is
 enabled, and websites are available during breaks.
+
+Owner approval (2026-12-12) removed the redirect and dedicated blocking page.
 
 ### F-014 Save partial focus time
 
@@ -188,16 +192,16 @@ When Auto cycle is enabled, the next focus countdown starts automatically.
 
 ## Verification map
 
-| IDs         | Implementation                                                                               | Verification                                                                                                                 |
-| ----------- | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| F-001–F-006 | `src/domain.ts`, `src/background.ts`, timer UI in `src/main.tsx`                             | `tests/domain.test.ts`, `tests/background.test.ts`, timer scenarios in `tests/e2e/extension.spec.mjs`                        |
-| F-007–F-010 | `src/tasks.ts`, `src/goals.ts`, `src/TaskViews.tsx`                                          | `tests/goals.test.ts`, `tests/actions.test.ts`, task scenarios in `tests/e2e/extension.spec.mjs`                             |
-| F-011–F-014 | `src/blocking.ts`, `src/overlay.ts`, `src/blocked.tsx`, `src/background.ts`, `src/policy.ts` | `tests/background.test.ts`, `tests/overlay.test.ts`, `tests/e2e/overlay.spec.mjs`, manual Chrome checks in `docs/TESTING.md` |
-| F-015–F-017 | `src/statistics.ts`, `src/StatsView.tsx`, `src/TaskHistory.tsx`                              | `tests/statistics.test.ts`, statistics scenarios in `tests/e2e/extension.spec.mjs`                                           |
-| F-018–F-021 | `src/main.tsx`, `src/style.css`, `src/background.ts`, `src/audio.ts`                         | `tests/background.test.ts`, `tests/offscreen.test.ts`, popup scenarios in `tests/e2e/extension.spec.mjs`                     |
-| F-022–F-025 | `public/manifest.json`, `src/domain.ts`, `src/policy.ts`, `src/main.tsx`                     | `tests/domain.test.ts`, `tests/background.test.ts`, extension validation and manual Chrome checks in `docs/TESTING.md`       |
-| F-026       | `src/AppHeader.tsx`, `src/main.tsx`, `src/style.css`                                         | Navigation, keyboard, sizing, and theme scenarios in `tests/e2e/extension.spec.mjs`                                          |
-| F-027–F-029 | `src/SessionActions.tsx`, `src/domain.ts`, `src/background.ts`                               | `tests/domain.test.ts`, `tests/background.test.ts`, timer scenarios in `tests/e2e/extension.spec.mjs`                        |
+| IDs         | Implementation                                                            | Verification                                                                                                                                                 |
+| ----------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| F-001–F-006 | `src/domain.ts`, `src/background.ts`, timer UI in `src/main.tsx`          | `tests/domain.test.ts`, `tests/background.test.ts`, timer scenarios in `tests/e2e/extension.spec.mjs`                                                        |
+| F-007–F-010 | `src/tasks.ts`, `src/goals.ts`, `src/TaskViews.tsx`                       | `tests/goals.test.ts`, `tests/actions.test.ts`, task scenarios in `tests/e2e/extension.spec.mjs`                                                             |
+| F-011–F-014 | `src/blocking.ts`, `src/overlay.ts`, `src/background.ts`, `src/policy.ts` | `tests/background.test.ts`, `tests/overlay.test.ts`, `tests/e2e/overlay.spec.mjs`, `tests/e2e/extension.spec.mjs`, manual Chrome checks in `docs/TESTING.md` |
+| F-015–F-017 | `src/statistics.ts`, `src/StatsView.tsx`, `src/TaskHistory.tsx`           | `tests/statistics.test.ts`, statistics scenarios in `tests/e2e/extension.spec.mjs`                                                                           |
+| F-018–F-021 | `src/main.tsx`, `src/style.css`, `src/background.ts`, `src/audio.ts`      | `tests/background.test.ts`, `tests/offscreen.test.ts`, popup scenarios in `tests/e2e/extension.spec.mjs`                                                     |
+| F-022–F-025 | `public/manifest.json`, `src/domain.ts`, `src/policy.ts`, `src/main.tsx`  | `tests/domain.test.ts`, `tests/background.test.ts`, extension validation and manual Chrome checks in `docs/TESTING.md`                                       |
+| F-026       | `src/AppHeader.tsx`, `src/main.tsx`, `src/style.css`                      | Navigation, keyboard, sizing, and theme scenarios in `tests/e2e/extension.spec.mjs`                                                                          |
+| F-027–F-029 | `src/SessionActions.tsx`, `src/domain.ts`, `src/background.ts`            | `tests/domain.test.ts`, `tests/background.test.ts`, timer scenarios in `tests/e2e/extension.spec.mjs`                                                        |
 
 ## Retired features
 

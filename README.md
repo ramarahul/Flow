@@ -82,13 +82,12 @@ in Settings to check it. Sound is on for new installations; existing sound
 preferences are preserved. Chrome and your device must be unmuted. The chime uses
 a temporary local offscreen page; it does not access or interrupt video content.
 
-Flow shows an overlay on already-open blocked pages to preserve their contents.
+Flow covers blocked pages with an opaque overlay and preserves their URL and contents.
 If the overlay cannot load, the page stays open and Flow reports the error.
-New visits to blocked sites still show Flow's blocking page.
 
 During a focus countdown, there are no pause or finish controls in the popup. To
-interrupt a session, use **End session and save partial time** on Flow's blocked-site
-screen or overlay. Partial focus time is saved, and the session cannot be resumed.
+interrupt a session, use **End session and save partial time** on Flow's overlay.
+Partial focus time is saved, and the session cannot be resumed.
 
 Selecting a task switches immediately, including during a session. Previously recorded time
 stays with its original task, while future focus time goes to the new selection.

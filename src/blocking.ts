@@ -41,6 +41,7 @@ export async function blockOpenTab(data: Data, id: number) {
     await chrome.scripting.executeScript({
       target: { tabId: id },
       func: installFocusOverlay,
+      injectImmediately: true,
     });
   } catch (error) {
     const current = await blockableTab(data, id);

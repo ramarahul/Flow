@@ -65,9 +65,13 @@ replace testing real website access, overlay rendering, or native notifications.
    Toggle the preference during the countdown and verify the current session follows
    the new value. Changes after the target apply to future sessions.
 3. **Blocking:** grant website access and configure a domain before starting. Check
-   new visits, already-open tabs, subdomains, and restored tabs. Unlisted websites
+   new visits, already-open tabs, subdomains, and restored tabs. Verify that the
+   overlay covers the page and the original URL stays in the address bar. Unlisted websites
    should remain usable. Verify the overlay blocks mouse/keyboard interaction,
-   cannot be dismissed with Escape, and disappears at the target. Test permission
+   pauses playing audio and video and prevents playback until it closes,
+   cannot be dismissed with Escape, and disappears at the target. Start focus
+   from partway down an open feed and check the scroll position when the warning
+   opens and closes. Test permission
    denial and revocation. Check that an overlay failure leaves the open page and
    unsaved input intact and reports an error for a still-blocked tab. Closed,
    changed, discarded, and expired tabs must be left alone. With Auto cycle on,

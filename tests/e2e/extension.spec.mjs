@@ -2,12 +2,16 @@ import { test as base, expect, chromium } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join, dirname, basename } from "node:path";
+import { prepareOverlayTestBuild } from "../../scripts/overlay-test-build.mjs";
 
 const test = base.extend({
-  extension: async ({}, use) => {
+  websiteAccess: [false, { option: true }],
+  extension: async ({ websiteAccess }, use) => {
     const profile = await mkdtemp(join(tmpdir(), "flow-e2e-"));
-    const extensionPath = resolve("dist");
-    const context = await chromium.launchPersistentContext(profile, {
+    const extensionPath = websiteAccess
+      ? await prepareOverlayTestBuild(profile)
+      : resolve("dist");
+    const context = await chromium.launchPersistentContext(join(profile, "browser"), {
       channel: "chromium",
       headless: true,
       viewport: { width: 300, height: 650 },
@@ -35,6 +39,36 @@ const test = base.extend({
       await rm(profile, { recursive: true, force: true });
     }
   },
+});
+
+test.describe("website blocking with site access", () => {
+  test.use({ websiteAccess: true });
+
+  test("covers new visits without changing the website URL", async ({ extension }) => {
+    const { context, page } = extension;
+    const website = await context.newPage();
+    await website.route("https://example.test/**", (route) =>
+      route.fulfill({ contentType: "text/html", body: '<input aria-label="Draft">' }),
+    );
+    await command(page, {
+      type: "settings",
+      settings: { blocking: true, sites: ["example.test"] },
+    });
+    await command(page, { type: "start", minutes: 10 });
+    const url = "https://example.test/watch?q=1#part";
+    await website.goto(url);
+    const overlay = website.locator("[data-flow-focus-overlay]");
+    await expect(overlay).toBeAttached();
+    await expect(website).toHaveURL(url);
+    await website.reload();
+    await expect(overlay).toBeAttached();
+    await expect(website).toHaveURL(url);
+    await website.keyboard.press("Tab");
+    await website.keyboard.press("Enter");
+    await expect(overlay).toHaveCount(0);
+    await expect(website).toHaveURL(url);
+    await website.getByRole("textbox", { name: "Draft" }).fill("Details still here");
+  });
 });
 const stored = (worker) =>
   worker.evaluate(async () => (await chrome.storage.local.get("flow")).flow);
@@ -687,15 +721,6 @@ test("keeps every page and setting compact, usable, and consistent in both theme
     await page.getByRole("combobox", { name: "Graph range" }).selectOption("month");
     await snapshot(`statistics-month-${theme}`);
   }
-  const blocked = await context.newPage();
-  await blocked.goto(`chrome-extension://${id}/blocked.html`);
-  await expect(blocked.locator(".blocked-panel")).toBeVisible();
-  expect(
-    (await blocked.locator(".blocked-panel").boundingBox()).width,
-  ).toBeLessThanOrEqual(300);
-  await blocked
-    .locator(".blocked-panel")
-    .screenshot({ path: testInfo.outputPath("blocked-ended-dark.png") });
 });
 
 test("restores a preference and explains a failed save", async ({ extension }) => {

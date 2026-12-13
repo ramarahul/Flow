@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { chromium, expect } from "@playwright/test";
+import { prepareOverlayTestBuild } from "./overlay-test-build.mjs";
 
 // Capture the real built extension in a disposable profile, never a user's data.
 const output = resolve("screenshots");
@@ -10,7 +11,8 @@ const captures = resolve(".output/store-captures");
 await mkdir(output, { recursive: true });
 await mkdir(captures, { recursive: true });
 const profile = await mkdtemp(join(tmpdir(), "flow-store-"));
-const context = await chromium.launchPersistentContext(profile, {
+const extensionPath = await prepareOverlayTestBuild(profile);
+const context = await chromium.launchPersistentContext(join(profile, "browser"), {
   channel: "chromium",
   headless: true,
   viewport: { width: 300, height: 650 },
@@ -19,8 +21,8 @@ const context = await chromium.launchPersistentContext(profile, {
   reducedMotion: "reduce",
   args: [
     "--disable-lcd-text",
-    `--disable-extensions-except=${resolve("dist")}`,
-    `--load-extension=${resolve("dist")}`,
+    `--disable-extensions-except=${extensionPath}`,
+    `--load-extension=${extensionPath}`,
   ],
 });
 
@@ -42,6 +44,8 @@ try {
     theme: "light",
     liquidEffect: false,
     notifications: false,
+    blocking: true,
+    sites: ["focus-preview.test"],
   };
   data.tasks = [
     { id: "writing", name: "Writing", archived: false },
@@ -129,10 +133,15 @@ try {
   await expect(page.locator(".timer-orbit")).not.toHaveClass(/has-goal/);
   const focus = await capture("focus");
   await expect(countdown).toHaveText(/07:[0-5]\d/);
-  await page.setViewportSize({ width: 700, height: 700 });
-  await page.goto(`chrome-extension://${id}/blocked.html`);
-  await page.getByRole("button", { name: "End session and save partial time" }).waitFor();
-  const blocked = await capture("blocking", ".blocked-panel");
+  const website = await context.newPage();
+  await website.setViewportSize({ width: 520, height: 400 });
+  await website.route("https://focus-preview.test/**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<h1>Example website</h1>" }),
+  );
+  await website.goto("https://focus-preview.test/");
+  await website.locator("[data-flow-focus-overlay]").waitFor({ state: "attached" });
+  const blocked = await website.screenshot({ animations: "disabled" });
+  await writeFile(join(captures, "blocking.png"), blocked);
   // End the temporary session before disposing of the profile.
   data.timer = idle;
   await worker.evaluate(async (flow) => chrome.storage.local.set({ flow }), data);

@@ -20,7 +20,6 @@ Date.now = () => testNow;
 function advance(ms: number) {
   testNow = Math.max(testNow, (stored.timer.anchor ?? testNow) + ms);
 }
-let rules: chrome.declarativeNetRequest.Rule[] = [];
 let permitted = true;
 let failWrite = false;
 let notifications = 0;
@@ -123,16 +122,6 @@ const mock = {
     },
   },
   permissions: { contains: async () => permitted, onRemoved: event },
-  declarativeNetRequest: {
-    RuleActionType: { REDIRECT: "redirect" },
-    ResourceType: { MAIN_FRAME: "main_frame" },
-    getDynamicRules: async () => rules,
-    updateDynamicRules: async (value: {
-      addRules: chrome.declarativeNetRequest.Rule[];
-    }) => {
-      rules = value.addRules;
-    },
-  },
   action: {
     setIcon: async ({ path }: { path: Record<number, string> }) => {
       if (failToolbar) throw new Error("Toolbar icon unavailable");
@@ -166,17 +155,20 @@ const mock = {
     },
   },
 };
-const send = (action: Action, blockedPage = false, popupOpened = false) =>
-  new Promise<{ data?: Data; error?: string }>((resolve) =>
+const send = (action: Action, blockedSite = false, popupOpened = false) => {
+  return new Promise<{ data?: Data; error?: string }>((resolve) =>
     listener(
       { action, popupOpened },
       {
         id: "test-flow",
-        url: mock.runtime.getURL(blockedPage ? "blocked.html" : "index.html"),
+        ...(blockedSite
+          ? { url: "https://example.com/", tab: { id: 1 } }
+          : { url: mock.runtime.getURL("index.html") }),
       },
       resolve,
     ),
   );
+};
 {
   Object.defineProperty(globalThis, "chrome", {
     value: mock,
@@ -345,6 +337,10 @@ describe("background orchestration with mocked Chrome APIs", () => {
     assert.equal(sounds, 0);
   });
   it("shows running toolbar status through popup opens and clears it on breaks and stopping", async () => {
+    await send({
+      type: "settings",
+      settings: { blocking: true, sites: ["example.com"] },
+    });
     await send({ type: "start", minutes: 10 });
     assert.equal(toolbarIcon[16], "icons/running-16.png");
     assert.equal(toolbarIcon[32], "icons/running-32.png");
@@ -445,6 +441,10 @@ describe("background orchestration with mocked Chrome APIs", () => {
     assert.equal(toolbarIcon[32], "icons/32.png");
     assert.equal(notifications, 0);
     assert.equal(stored.history[0].focusMs, 60000);
+    await send({
+      type: "settings",
+      settings: { blocking: true, sites: ["example.com"] },
+    });
     await send({ type: "start", minutes: 1 });
     assert.equal(toolbarIcon[16], "icons/running-16.png");
     assert.equal(badge, "");
@@ -493,7 +493,6 @@ describe("background orchestration with mocked Chrome APIs", () => {
     completion = false;
     badge = "";
     badgeTitle = "";
-    rules = [];
     notifications = 0;
     sounds = 0;
     offscreenOpen = false;
@@ -519,30 +518,6 @@ describe("background orchestration with mocked Chrome APIs", () => {
     advance(26 * 60000);
     await Promise.all([send({ type: "finish" }), send({ type: "finish" })]);
     assert.equal(stored.history.length, 1);
-  });
-  it("updates domain rules across focus, pause, break and finish", async () => {
-    await send({
-      type: "settings",
-      settings: { blocking: true, sites: ["example.com"] },
-    });
-    assert.equal(rules.length, 0);
-    await send({ type: "start", minutes: 25 });
-    assert.equal(rules.length, 1);
-    await send({ type: "pause" }, true);
-    assert.equal(rules.length, 0);
-    await send({ type: "resume" });
-    assert.equal(rules.length, 0);
-    assert.equal(stored.timer.mode, "idle");
-    await send({ type: "start", minutes: 25 });
-    assert.equal(rules.length, 1);
-    advance(26 * 60000);
-    await send({ type: "break", minutes: 5 });
-    assert.equal(rules.length, 0);
-    await send({ type: "skip" });
-    await send({ type: "resume" });
-    assert.equal(rules.length, 0);
-    await send({ type: "finish" });
-    assert.equal(rules.length, 0);
   });
   it("schedules persistent deadlines and notifies at most once per target", async () => {
     await send({ type: "start", minutes: 1 });
@@ -579,7 +554,6 @@ describe("background orchestration with mocked Chrome APIs", () => {
     });
     permitted = false;
     await send({ type: "start", minutes: 1 });
-    assert.equal(rules.length, 0);
     advance(70000);
     await send({ type: "tick" });
     assert.equal(notifications, 0);
@@ -592,7 +566,11 @@ describe("background orchestration with mocked Chrome APIs", () => {
     assert.equal(stored.settings.focus, 45);
     assert.equal(stored.settings.break, 10);
   });
-  it("rejects early finish and break and popup pause while allowing blocked-page pause", async () => {
+  it("rejects early finish and break and popup pause while allowing blocked-site pause", async () => {
+    await send({
+      type: "settings",
+      settings: { blocking: true, sites: ["example.com"] },
+    });
     await send({ type: "start", minutes: 25 });
     assert.match((await send({ type: "finish" })).error!, /Reach your focus target/);
     assert.match(
@@ -657,7 +635,6 @@ describe("background orchestration with mocked Chrome APIs", () => {
     advance(123456);
     await Promise.all([send({ type: "pause" }, true), send({ type: "pause" }, true)]);
     assert.equal(stored.timer.mode, "idle");
-    assert.equal(rules.length, 0);
     assert.equal(alarms.has("flow-target"), false);
     assert.equal(stored.history.length, 1);
     assert.equal(stored.history[0].outcome, "interrupted");
@@ -691,6 +668,10 @@ describe("background orchestration with mocked Chrome APIs", () => {
     assert.equal(stored.timer.session!.targetMs, target);
   });
   it("repeats the planned duration and ignores notices from previous sessions", async () => {
+    await send({
+      type: "settings",
+      settings: { blocking: true, sites: ["example.com"] },
+    });
     await send({ type: "start", minutes: 1 });
     advance(70000);
     await send({ type: "tick" });
@@ -745,7 +726,7 @@ describe("background orchestration with mocked Chrome APIs", () => {
     assert.equal(openTabs[0].url, "https://example.com/watch");
     assert.equal(openTabs[2].url, "https://notexample.com/");
   });
-  it("preserves open tabs when overlay injection fails and still blocks new visits", async () => {
+  it("preserves open tabs when overlay injection fails", async () => {
     await send({
       type: "settings",
       settings: { blocking: true, sites: ["example.com"] },
@@ -760,7 +741,6 @@ describe("background orchestration with mocked Chrome APIs", () => {
     assert.deepEqual(redirectedTabs, []);
     assert.equal(openTabs[0].url, "https://example.com/");
     assert.equal(openTabs[1].url, "https://unrelated.test/");
-    assert.equal(rules[0].action.redirect?.extensionPath, "/blocked.html");
     assert.equal(stored.timer.mode, "focus");
     advance(65000);
     await send({ type: "tick" });
@@ -876,25 +856,26 @@ describe("background orchestration with mocked Chrome APIs", () => {
     await send({ type: "tick" });
     assert.equal(stored.timer.mode, "idle");
     assert.equal(stored.settings.autoCycle, false);
-    assert.equal(rules.length, 0);
     assert.equal(stored.history.length, 1);
     assert.equal(stored.history[0].outcome, "interrupted");
     assert.equal(stored.history[0].focusMs, 10000);
   });
   it("releases website blocking at the target without finishing the session, and reapplies it on extension", async () => {
+    openTabs = [{ id: 1, url: "https://example.com/watch" }] as chrome.tabs.Tab[];
     await send({
       type: "settings",
       settings: { blocking: true, sites: ["example.com"] },
     });
     await send({ type: "start", minutes: 1 });
-    assert.equal(rules.length, 1);
+    assert.deepEqual(overlaidTabs, [1]);
+    overlaidTabs = [];
     advance(70000);
     await send({ type: "tick" });
-    assert.equal(rules.length, 0);
+    assert.deepEqual(overlaidTabs, []);
     assert.equal(stored.timer.mode, "focus");
     assert.equal(stored.history.length, 0);
     await send({ type: "extend", minutes: 5 });
-    assert.equal(rules.length, 1);
+    assert.deepEqual(overlaidTabs, [1]);
   });
   it("automatically clears unpinned notifications using a persistent 30-second alarm", async () => {
     await send({ type: "start", minutes: 1 });
@@ -935,6 +916,10 @@ describe("background orchestration with mocked Chrome APIs", () => {
     assert.notEqual(stored.timer.session!.id, oldId);
   });
   it("persists task switches through the same serialized timer queue", async () => {
+    await send({
+      type: "settings",
+      settings: { blocking: true, sites: ["example.com"] },
+    });
     await send({
       type: "saveTask",
       name: "Reading",

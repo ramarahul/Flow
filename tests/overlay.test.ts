@@ -74,11 +74,13 @@ it("removes the warning at its deadline and restores it only for a new countdown
   const replacements: Record<string, unknown> = {
     document: {
       documentElement: root,
-      createElement: (tag: string) => new Element(tag),
+      createElement: (tag: string) => Object.assign(new Element(tag), { dataset: {} }),
+      querySelectorAll: () => [],
       addEventListener: (name: string, fn: () => void) => events.set(name, fn),
       removeEventListener: (name: string) => events.delete(name),
     },
     window: {
+      requestAnimationFrame: () => 0,
       addEventListener: (name: string, fn: () => void) => events.set(name, fn),
       removeEventListener: (name: string) => events.delete(name),
     },

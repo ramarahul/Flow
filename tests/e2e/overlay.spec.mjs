@@ -18,7 +18,14 @@ test("locks document and nested scrolling while the warning is open, then restor
     await page.goto("https://overlay.test/");
     const draft = page.getByRole("textbox", { name: "Draft" });
     await draft.fill("Unsaved page input");
+    const video = page.locator("video");
     await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      const video = document.createElement("video");
+      video.muted = true;
+      video.srcObject = canvas.captureStream();
+      document.body.append(video);
+      canvas.getContext("2d").fillRect(0, 0, 10, 10);
       window.pageClicks = 0;
       document.documentElement.style.setProperty("overflow-y", "scroll", "important");
       const showModal = HTMLDialogElement.prototype.showModal;
@@ -28,7 +35,12 @@ test("locks document and nested scrolling while the warning is open, then restor
       };
       // Some pages reposition the document when focus leaves their content.
       document.addEventListener("focusin", (event) => {
-        if (event.target === window.warning?.getRootNode().host) window.scrollTo(0, 0);
+        if (event.target !== window.warning?.getRootNode().host) return;
+        window.scrollTo(0, 0);
+        requestAnimationFrame(() => {
+          window.scrollTo(0, 0);
+          document.querySelector("#feed").scrollTop = 0;
+        });
       });
       const timerState = (mode) => ({
         settings: { blocking: true, sites: ["overlay.test"] },
@@ -72,6 +84,7 @@ test("locks document and nested scrolling while the warning is open, then restor
       [250, 100],
       [525, 225],
     ]) {
+      await video.evaluate((element) => element.play());
       await page.evaluate(
         ([top, feedTop]) => {
           window.scrollTo(0, top);
@@ -80,9 +93,18 @@ test("locks document and nested scrolling while the warning is open, then restor
         },
         [top, feedTop],
       );
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => resolve())),
+      );
       expect(await positions()).toEqual([top, feedTop]);
       expect(await page.evaluate(() => window.warning.open)).toBe(true);
+      expect(await video.evaluate((element) => element.paused)).toBe(true);
+      await video.evaluate((element) => element.play().catch(() => {}));
+      await expect.poll(() => video.evaluate((element) => element.paused)).toBe(true);
       await page.evaluate(() => window.setTimerMode("break"));
+      expect(await video.evaluate((element) => element.paused)).toBe(true);
+      await video.evaluate((element) => element.play());
+      expect(await video.evaluate((element) => element.paused)).toBe(false);
       expect(await positions()).toEqual([top, feedTop]);
       await expect(draft).toHaveValue("Unsaved page input");
     }
@@ -103,6 +125,11 @@ test("locks document and nested scrolling while the warning is open, then restor
     expect(await positions()).toEqual(original);
     expect(await page.evaluate(() => window.pageClicks)).toBe(0);
     expect(await page.evaluate(() => window.warning.open)).toBe(true);
+    expect(
+      await page.evaluate(
+        () => getComputedStyle(window.warning, "::backdrop").backgroundColor,
+      ),
+    ).toBe("rgb(255, 254, 250)");
     expect(
       await page.evaluate(() => window.warning.getBoundingClientRect().width),
     ).toBeLessThanOrEqual(300);
